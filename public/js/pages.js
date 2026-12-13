@@ -234,13 +234,64 @@ export async function addView() {
     actions = h("div", { class: "toolbar" }, how, add);
   }
 
-  const heading = info.kind === "video" ? "YouTube video" : `${info.kind === "playlist" ? "Playlist" : "Channel"}: ${info.title || info.id}`;
+  if (info.kind === "video") {
+    box.classList.add("add-video");
+    const side = info.inLibrary
+      ? h("div", { class: "toolbar" }, h("a", { class: "btn primary", href: `/watch/${info.id}` }, "Watch"), h("span", { class: "muted" }, "Already in your library"))
+      : actions;
+    box.append(videoPreview(info.id, side, (v) => { items[0].title = v.title; }), error, done);
+    return box;
+  }
+
+  const heading = `${info.kind === "playlist" ? "Playlist" : "Channel"}: ${info.title || info.id}`;
   box.append(
     h("h2", null, heading),
-    info.kind === "video"
-      ? h("p", { class: "mono" }, `Video ID ${info.id}`)
-      : h("ul", { class: "mini-list" }, info.entries.slice(0, 8).map((e) => h("li", null, e.title)), info.entries.length > 8 ? h("li", { class: "muted" }, `and ${info.entries.length - 8} more`) : null),
+    h("ul", { class: "mini-list" }, info.entries.slice(0, 8).map((e) => h("li", null, e.title)), info.entries.length > 8 ? h("li", { class: "muted" }, `and ${info.entries.length - 8} more`) : null),
     info.inLibrary ? h("p", null, "Already in your library. ", h("a", { href: `/watch/${info.id}` }, "Watch it")) : actions,
     error, done);
   return box;
+}
+
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+
+/** Thumbnail, title, channel and description for one YouTube video, filled in once YouTube answers. */
+function videoPreview(id, actions, onInfo) {
+  const thumb = h("img", { src: `/media/yt-thumb/${id}`, alt: "" });
+  thumb.addEventListener("error", () => thumb.remove(), { once: true });
+  const length = h("span", { class: "add-length" });
+  length.hidden = true;
+  const title = h("h2", { class: "add-title" }, h("span", { class: "skeleton" }), h("span", { class: "skeleton short" }));
+  const meta = h("p", { class: "add-meta" }, h("span", { class: "skeleton tiny" }));
+  const about = h("div", { class: "add-about" });
+  about.hidden = true;
+  const wrap = h("div", { class: "add-preview", "aria-busy": "true" },
+    h("div", { class: "add-thumb" }, thumb, length),
+    h("div", { class: "add-info" }, title, meta, actions),
+    about);
+
+  api("GET", `/api/videos/${id}/preview`).then(({ video: v }) => {
+    onInfo(v);
+    wrap.removeAttribute("aria-busy");
+    title.replaceChildren(v.title);
+    if (v.duration) { length.textContent = duration(v.duration); length.hidden = false; }
+    const bits = [v.views != null ? `${compact.format(v.views)} views` : null,
+      v.uploadDate ? new Date(`${v.uploadDate}T12:00:00`).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : null].filter(Boolean);
+    meta.replaceChildren(...[v.channel ? h("strong", null, v.channel) : null, bits.join(" · ")].filter(Boolean));
+    if (!v.description) return;
+    const desc = h("p", { class: "add-desc" }, v.description);
+    const more = h("button", { class: "link-btn", type: "button" }, "Show more");
+    more.hidden = true;
+    more.addEventListener("click", () => {
+      const open = desc.classList.toggle("open");
+      more.textContent = open ? "Show less" : "Show more";
+    });
+    about.replaceChildren(desc, more);
+    about.hidden = false;
+    requestAnimationFrame(() => { more.hidden = desc.scrollHeight <= desc.clientHeight + 2; });
+  }, (err) => {
+    wrap.removeAttribute("aria-busy");
+    title.replaceChildren("YouTube video");
+    meta.replaceChildren(h("span", { class: "mono" }, `Video ID ${id}`), h("span", { class: "error" }, err.message));
+  });
+  return wrap;
 }

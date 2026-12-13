@@ -120,6 +120,43 @@ function registerViewing({ router, db, config, library, downloads, channels, sig
     return { status: downloads.statusOf(id) };
   });
 
+  // ---- looking up a video before saving it ----
+
+  const looking = new Map();
+  const text = (v, max) => String(v ?? "").replace(/[\u0000-\u0008\u000b-\u001f]/g, " ").trim().slice(0, max);
+  /** Title, channel, description and so on for one YouTube video, kept for a day. */
+  router.get("/api/videos/:id/preview", async (req) => {
+    canDownload(req);
+    const id = idParam(req);
+    const cached = cache.get(`preview:${id}`, SEARCH_CACHE_MS);
+    if (cached) return { video: { ...cached, thumb: thumbOf(id, false) } };
+    if (!looking.has(id)) {
+      looking.set(id, ytdlp.videoInfo(config, id).then((d) => {
+        const date = /^\d{8}$/.test(d.upload_date || "") ? `${d.upload_date.slice(0, 4)}-${d.upload_date.slice(4, 6)}-${d.upload_date.slice(6)}` : null;
+        const channelId = /^UC[A-Za-z0-9_-]{22}$/.test(d.channel_id || "") ? d.channel_id : null;
+        const v = {
+          id,
+          title: text(d.title, 300) || "YouTube video",
+          channel: text(d.channel || d.uploader, 120) || null,
+          channelId,
+          duration: Number.isFinite(d.duration) ? Math.round(d.duration) : null,
+          uploadDate: date,
+          views: Number.isFinite(d.view_count) ? d.view_count : null,
+          description: text(d.description, 5000) || null,
+        };
+        cache.set(`preview:${id}`, v);
+        cache.set(`video:${id}`, { title: v.title, channel: v.channel, channel_id: channelId, duration: v.duration });
+        return v;
+      }).finally(() => looking.delete(id)));
+    }
+    try {
+      return { video: { ...(await looking.get(id)), thumb: thumbOf(id, false) } };
+    } catch (err) {
+      log(`[preview] ${id}: ${err.message}`);
+      throw new H.HttpError(502, /unavailable|private|removed/i.test(err.message) ? "YouTube says this video isn’t available." : "Couldn’t get the details from YouTube.");
+    }
+  });
+
   // ---- search ----
 
   router.get("/api/search", async (req) => {

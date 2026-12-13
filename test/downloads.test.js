@@ -36,6 +36,14 @@ test("a pasted link downloads and is filed into the layout", async (t) => {
   assert.equal(link.body.kind, "video");
   assert.equal(link.body.inLibrary, false);
 
+  const preview = await s.call("GET", "/api/videos/BenchLab001/preview");
+  assert.equal(preview.status, 200);
+  assert.deepEqual(
+    { title: preview.body.video.title, channel: preview.body.video.channel, date: preview.body.video.uploadDate, desc: preview.body.video.description, thumb: preview.body.video.thumb },
+    { title: "Looked up BenchLab001", channel: "Bench Lab", date: "2024-01-05", desc: "From YouTube.", thumb: "/media/yt-thumb/BenchLab001" });
+  assert.equal((await s.call("GET", "/api/videos/deletedVid0/preview")).body.error, "YouTube says this video isn’t available.");
+  assert.equal((await s.call("GET", "/api/videos/not-an-id/preview")).status, 404);
+
   const added = await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab001" }] });
   assert.deepEqual(added.body, { added: 1, skipped: 0 });
   const state = await s.until((x) => x.history.length === 1);

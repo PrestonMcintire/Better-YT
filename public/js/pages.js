@@ -102,7 +102,18 @@ export async function homeView() {
 
   // "Not interested" takes a video out of the recommendations, with an undo.
   const hiddenIds = new Set();
-  const notInterested = (v) => (item) => item("Not interested", "close", async () => {
+  // "Stop suggesting …" removes the topic a suggestion came from, with everything else it brought.
+  const stopTopic = (v, item) => item(`Stop suggesting “${v.via.name}”`, "close", async () => {
+    await api("DELETE", `/api/topics/${v.via.id}`);
+    suggested = suggested.filter((x) => x.via?.id !== v.via.id);
+    draw();
+    toast(v.via.origin === "auto" ? `Removed “${v.via.name}”. It won’t be added again.` : `Removed “${v.via.name}” from your topics.`, { label: "Undo", run: async () => {
+      await api("POST", "/api/topics", { name: v.via.name, kind: "general" });
+      app.go(location.pathname, { replace: true });
+    } });
+  });
+  const notInterested = (v) => (item) => [notInterestedItem(v, item), v.via ? stopTopic(v, item) : null];
+  const notInterestedItem = (v, item) => item("Not interested", "close", async () => {
     await api("POST", `/api/recommendations/${v.id}/not-interested`, { channelId: v.channelId });
     hiddenIds.add(v.id);
     suggested = suggested.filter((x) => x.id !== v.id);

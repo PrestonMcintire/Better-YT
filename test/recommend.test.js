@@ -168,3 +168,29 @@ test("automatic topics come from repeated words; a removed one doesn't come back
   await like("likedVideo5", "Diesel engines idle");
   assert.ok(!(await topics()).some((x) => x.name === "diesel"));
 });
+
+test("with little history, the last finished title becomes a removable topic, not a hidden search", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab001" }] });
+  await s.until((x) => x.history.length === 1);
+  await s.call("POST", "/api/videos/BenchLab001/progress", { position: 120, duration: 125 });
+  const topics = async () => (await s.call("GET", "/api/topics")).body.topics.map((x) => [x.name, x.origin]);
+  assert.deepEqual(await topics(), [["benchlab001 odd chars", "auto"]]);
+
+  let r;
+  for (let i = 0; i < 50; i++) {
+    r = (await s.call("GET", "/api/recommendations")).body.videos;
+    if (r.some((v) => v.via)) break;
+    await new Promise((res) => setTimeout(res, 20));
+  }
+  const viaTopic = r.find((v) => v.via);
+  assert.equal(viaTopic.via.name, "benchlab001 odd chars");
+  assert.equal(viaTopic.reason, "Because you watch videos about “benchlab001 odd chars”");
+  assert.ok(!s.database.prepare("SELECT value FROM cache WHERE key = 'recs:found:1'").get()?.value.includes("query"), "no hidden searches");
+
+  // "Stop suggesting" removes it for good, and its videos go with it.
+  assert.equal((await s.call("DELETE", `/api/topics/${viaTopic.via.id}`)).status, 200);
+  assert.deepEqual(await topics(), []);
+  assert.ok(!(await s.call("GET", "/api/recommendations")).body.videos.some((v) => v.via));
+});

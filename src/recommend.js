@@ -171,6 +171,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       }
     }
     for (const r of cache.get(`recs:found:${accountId}`, 7 * DAY)?.videos || []) {
+      if (r.query) continue; // from the hidden searches older versions made
       if (!out.has(r.id) && VIDEO_ID.test(r.id)) out.set(r.id, { ...r, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: null, found: true });
     }
     return [...out.values()];
@@ -181,13 +182,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
   function discover(accountId, s, allow, general) {
     const key = `recs:found:${accountId}`;
     if (searching.has(accountId) || cache.get(key, DISCOVER_EVERY_MS)) return false;
+    // Every search is a topic you can see and remove; this only lists channels' uploads.
     const queries = [];
-    // Not enough history for automatic topics yet: search for things like the last videos you finished.
-    for (const title of allow.topics && !general.some((t) => t.origin === "auto") ? s.recent : []) {
-      if (queries.length >= 3) break;
-      const q = words(title).slice(0, 4).join(" ");
-      if (q && !queries.includes(q)) queries.push(q);
-    }
     // Recent uploads from the channels you watch most, when the server has no list of them yet.
     const channels = !allow.watched ? [] : [...s.affinity].filter(([id, v]) => v > 0.3 && !s.subs.has(id) && !q.hasListing.get(id))
       .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([id]) => id);
@@ -220,13 +216,24 @@ function createRecommender({ db, config, cache, library, settings, log }) {
 
   function syncAutoTopics(accountId, s, now = Date.now()) {
     const top = [...s.terms].filter(([, v]) => v >= 1.5).sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    const enoughWords = top.length >= 2;
+    // Too little history for repeated words: the start of your last finished videos' titles, like "bruh sound effect".
+    if (top.length < 2) {
+      for (const title of s.recent) {
+        const name = words(title).slice(0, 3).join(" ");
+        if (name.length >= 3 && !top.includes(name) && top.length < 2) top.push(name);
+      }
+    }
     const keep = new Set(top.slice(0, AUTO_TOPICS * 2));
-    const existing = q.everyTopic.all(accountId);
-    const have = new Set(existing.map((t) => t.name.toLowerCase()));
+    let existing = q.everyTopic.all(accountId);
     // Auto topics that faded out of what you watch go after a week; removed ones are remembered.
     for (const t of existing) {
-      if (t.origin === "auto" && t.state !== "removed" && !keep.has(t.name.toLowerCase()) && now - t.created_at > 7 * DAY) q.dropTopic.run(t.id, accountId);
+      // Stopgap title topics ("bruh sound effect") go as soon as there are real word topics.
+      const stopgap = t.name.includes(" ") && enoughWords;
+      if (t.origin === "auto" && t.state !== "removed" && !keep.has(t.name.toLowerCase()) && (stopgap || now - t.created_at > 7 * DAY)) q.dropTopic.run(t.id, accountId);
     }
+    existing = q.everyTopic.all(accountId);
+    const have = new Set(existing.map((t) => t.name.toLowerCase()));
     let active = existing.filter((t) => t.origin === "auto" && t.state !== "removed" && keep.has(t.name.toLowerCase())).length;
     for (const word of top) {
       if (active >= AUTO_TOPICS) break;
@@ -240,7 +247,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
   function generalTopics(accountId, allow) {
     if (!topicsAllowed()) return [];
     return q.topics.all(accountId, "general").filter((t) => t.state === "on" && (t.origin === "manual" || allow.topics))
-      .map((t) => ({ name: t.name, origin: t.origin, matches: topicMatcher(t.name) }));
+      .map((t) => ({ id: t.id, name: t.name, origin: t.origin, matches: topicMatcher(t.name) }));
   }
 
   // ---- ranking ----
@@ -279,7 +286,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       : lead[0] === "interest" ? `Because you watch videos about “${best}”`
       : `New from ${c.channel}`;
     const topic = lead && lead[0] === "topic" && topicHit ? topicHit.name.toLowerCase() : lead && lead[0] === "interest" && lead[1] > 0.05 ? best : c.query || null;
-    return { ...c, score: total, known, reason, topic };
+    const via = lead && lead[0] === "topic" && lead[1] > 0.05 && topicHit ? { id: topicHit.id, name: topicHit.name, origin: topicHit.origin } : null;
+    return { ...c, score: total, known, reason, topic, via };
   }
 
   /** The ranked list for one person. */

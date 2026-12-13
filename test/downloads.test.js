@@ -150,3 +150,14 @@ test("playlists list their videos; guests can't download", async (t) => {
   assert.equal((await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab001" }] })).status, 403);
   assert.equal((await s.call("PUT", "/api/downloads/settings", { running: false })).status, 403);
 });
+
+test("details of a saved video come from the library, without asking YouTube", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab001" }] });
+  await s.until((x) => x.history.length === 1);
+  process.env.FAKE_YTDLP_MODE = "fail";
+  t.after(() => { delete process.env.FAKE_YTDLP_MODE; });
+  const v = (await s.call("GET", "/api/videos/BenchLab001/preview")).body.video;
+  assert.deepEqual([v.title, v.description, v.uploadDate, v.likes, v.thumb], ["Video BenchLab001 / with: odd <chars>", "A test video.", "2026-03-12", 678, "/media/thumb/BenchLab001"]);
+});

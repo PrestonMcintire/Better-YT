@@ -13,7 +13,7 @@ const { createDownloads } = require("./downloads");
 const { parseLink, VIDEO_ID } = require("./lib/links");
 const ytdlp = require("./ytdlp");
 const { createChannels } = require("./channels");
-const { registerViewing, createCache } = require("./viewing");
+const { registerViewing, createCache, pruneCaches } = require("./viewing");
 const { registerLists } = require("./lists");
 const { registerPeople } = require("./people");
 const { registerExtras } = require("./extras");
@@ -43,7 +43,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   const downloads = createDownloads({ db, config, library, log, sleep, onFiled: () => cleanup?.run() });
   const lookup = createLookup({ db, config, cache: createCache(db), library, log });
   const recommender = createRecommender({ db, config, cache: createCache(db), library, settings, log });
-  cleanup = createCleanup({ db, library, settings, log, auto: autoCheck, onRun: (now) => lookup.purge(now) });
+  cleanup = createCleanup({ db, library, settings, log, auto: autoCheck, onRun: (now) => { lookup.purge(now); pruneCaches({ db, config, log }, now); } });
   const channels = createChannels({ db, config, library, downloads, log, autoCheck, pauseMs: autoCheck ? 3000 : 0 });
 
   function signedIn(req) {
@@ -284,6 +284,34 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
 
   // ---- request handling ---------------------------------------------------
 
+  /** Everything under /media/ (the caller has checked the person is signed in). */
+  async function serveMedia(req, res, url) {
+    const { pathname } = url;
+    const download = url.searchParams.get("download") === "1";
+    const image = await mediaFile(pathname);
+    if (image === null) throw new H.HttpError(404, "Not found.");
+    if (image) return sendMedia(req, res, image, "image/jpeg");
+    let m = /^\/media\/stream\/([A-Za-z0-9_-]{11})$/.exec(pathname);
+    if (m) {
+      if (!invidious.enabled()) throw new H.HttpError(404, "Streaming is turned off.");
+      return invidious.relay(req, res, m[1], url.searchParams.get("itag") || "");
+    }
+    m = /^\/media\/clip\/(video|thumb)\/(clip-[a-f0-9]{8})$/.exec(pathname);
+    if (m) {
+      const file = clips.filePath(m[2], m[1]);
+      if (!file) throw new H.HttpError(404, "Not found.");
+      return sendMedia(req, res, file, m[1] === "thumb" ? "image/jpeg" : "video/mp4", m[1] === "video" && download);
+    }
+    m = /^\/media\/(video|thumb)\/([A-Za-z0-9_-]{11})$/.exec(pathname);
+    if (m) {
+      const file = library.filePath(m[2], m[1]);
+      if (!file) throw new H.HttpError(404, "Not found.");
+      const type = m[1] === "thumb" ? "image/jpeg" : MEDIA_TYPES[file.split(".").pop()] || "application/octet-stream";
+      return sendMedia(req, res, file, type, m[1] === "video" && download);
+    }
+    throw new H.HttpError(404, "Not found.");
+  }
+
   async function handle(req, res) {
     H.securityHeaders(res);
     const url = new URL(req.url, "http://local");
@@ -305,30 +333,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
       if (req.method !== "GET" && req.method !== "HEAD") throw new H.HttpError(405, "Method not allowed.");
       if (pathname.startsWith("/media/")) {
         if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
-        const image = await mediaFile(pathname);
-        if (image === null) throw new H.HttpError(404, "Not found.");
-        if (image) return sendMedia(req, res, image, "image/jpeg");
-      }
-      const stream = /^\/media\/stream\/([A-Za-z0-9_-]{11})$/.exec(pathname);
-      if (stream) {
-        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
-        if (!invidious.enabled()) throw new H.HttpError(404, "Streaming is turned off.");
-        return await invidious.relay(req, res, stream[1], url.searchParams.get("itag") || "");
-      }
-      const clip = /^\/media\/clip\/(video|thumb)\/(clip-[a-f0-9]{8})$/.exec(pathname);
-      if (clip) {
-        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
-        const file = clips.filePath(clip[2], clip[1]);
-        if (!file) throw new H.HttpError(404, "Not found.");
-        return sendMedia(req, res, file, clip[1] === "thumb" ? "image/jpeg" : "video/mp4", clip[1] === "video" && url.searchParams.get("download") === "1");
-      }
-      const media = /^\/media\/(video|thumb)\/([A-Za-z0-9_-]{11})$/.exec(pathname);
-      if (media) {
-        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
-        const file = library.filePath(media[2], media[1]);
-        if (!file) throw new H.HttpError(404, "Not found.");
-        const type = media[1] === "thumb" ? "image/jpeg" : MEDIA_TYPES[file.split(".").pop()] || "application/octet-stream";
-        return sendMedia(req, res, file, type, media[1] === "video" && url.searchParams.get("download") === "1");
+        return await serveMedia(req, res, url);
       }
       if (pathname !== "/" && H.serveStatic(config.publicDir, req, res, pathname)) return;
       if (path.extname(pathname)) throw new H.HttpError(404, "Not found.");

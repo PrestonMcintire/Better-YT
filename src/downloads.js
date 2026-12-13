@@ -39,6 +39,7 @@ function createDownloads({ db, config, library, log = console.log, sleep, onFile
     clearHistory: db.prepare("DELETE FROM downloads WHERE status IN ('done', 'failed')"),
     failed: db.prepare("SELECT id FROM downloads WHERE status = 'failed' ORDER BY finished_at"),
     recover: db.prepare("UPDATE downloads SET status = 'waiting', progress = NULL, position = -1 WHERE status = 'downloading'"),
+    counts: db.prepare("SELECT SUM(status = 'waiting') AS waiting, SUM(status = 'failed') AS failed, SUM(status = 'downloading') AS active FROM downloads"),
   };
 
   let active = null; // { id, controller }
@@ -131,7 +132,14 @@ function createDownloads({ db, config, library, log = console.log, sleep, onFile
         wake = null;
         continue;
       }
-      await runOne(item);
+      try {
+        await runOne(item);
+      } catch (err) {
+        // Something outside the download itself (such as a full disk): fail this one, keep the queue going.
+        log(`[download] couldn't run ${item.video_id}: ${err.message}`);
+        try { q.finish.run("failed", err.message, null, null, Date.now(), item.id); } catch { /* database trouble too */ }
+        await wait(5000);
+      }
       if (stopped) return;
       if (q.next.get()) {
         const pause = Math.max(0, t.delaySeconds + (Math.random() * 2 - 1) * t.jitterSeconds) * 1000;
@@ -165,7 +173,8 @@ function createDownloads({ db, config, library, log = console.log, sleep, onFile
       };
     },
     summary() {
-      return { active: Boolean(q.current.get()), waiting: q.waiting.all().length, failed: q.failed.all().length };
+      const c = q.counts.get();
+      return { active: Boolean(c.active), waiting: c.waiting || 0, failed: c.failed || 0 };
     },
     setRunning(on) {
       settings.set("queueRunning", Boolean(on));

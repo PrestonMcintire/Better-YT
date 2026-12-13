@@ -8,7 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const L = require("./lib/layout");
 const { tvshowNfo } = require("./lib/nfo");
-const { parseLink } = require("./lib/links");
+const { parseLink, CHANNEL_ID } = require("./lib/links");
 const ytdlp = require("./ytdlp");
 const { transaction } = require("./db");
 
@@ -192,7 +192,7 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
     /** Follows a channel by link, handle or known ID. */
     async subscribe(accountId, text, mode = "new") {
       if (!MODES.includes(mode)) throw new Error("Unknown download choice.");
-      const isId = /^UC[A-Za-z0-9_-]{22}$/.test(text || "");
+      const isId = CHANNEL_ID.test(text || "");
       const known = isId ? q.get.get(text) : null;
       const link = isId ? linkFor(text) : parseLink(text);
       if (!link || (link.kind && link.kind !== "channel")) throw new Error("That isn’t a YouTube channel link.");

@@ -6,6 +6,7 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const { CHANNEL_ID } = require("./lib/links");
 const H = require("./http");
 const ytdlp = require("./ytdlp");
 const L = require("./lib/layout");
@@ -13,7 +14,6 @@ const { transaction } = require("./db");
 
 const VIDEO_EXT = /\.(mp4|mkv|webm|m4v|mov)$/i;
 const THUMB_EXT = [".jpg", ".jpeg", ".png", ".webp"];
-const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/;
 const MAX_FILES = 20000;
 
 /** A YouTube ID in a file name: "[id]" anywhere, or a trailing " - id" that looks random. */

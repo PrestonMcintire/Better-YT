@@ -113,3 +113,23 @@ test("subscribing to a whole channel queues everything; bad links are refused", 
   assert.equal((await s.call("POST", "/api/subscriptions", { channel: "https://youtu.be/BenchLab001" })).status, 400);
   assert.equal((await s.call("POST", "/api/subscriptions", { channel: "@BenchLab", mode: "everything" })).status, 400);
 });
+
+test("old cached answers and thumbnails are pruned by the hourly cleanup", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const day = 24 * 60 * 60 * 1000;
+  const put = s.database.prepare("INSERT INTO cache (key, value, fetched_at) VALUES (?, '{}', ?)");
+  put.run("search:old", Date.now() - 40 * day);
+  put.run("search:new", Date.now() - 2 * day);
+  const dir = path.join(s.config.dataDir, "cache", "thumbs");
+  fs.mkdirSync(dir, { recursive: true });
+  const old = path.join(dir, "oldThumb001.jpg");
+  const fresh = path.join(dir, "newThumb001.jpg");
+  fs.writeFileSync(old, "x");
+  fs.writeFileSync(fresh, "x");
+  const past = new Date(Date.now() - 40 * day);
+  fs.utimesSync(old, past, past);
+  s.app.cleanup.run();
+  assert.deepEqual(s.database.prepare("SELECT key FROM cache WHERE key GLOB 'search:*'").all().map((r) => r.key), ["search:new"]);
+  assert.deepEqual(fs.readdirSync(dir), ["newThumb001.jpg"]);
+});

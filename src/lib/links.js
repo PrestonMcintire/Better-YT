@@ -45,4 +45,4 @@ function parseLink(raw) {
   return null;
 }
 
-module.exports = { parseLink, VIDEO_ID };
+module.exports = { parseLink, VIDEO_ID, CHANNEL_ID };

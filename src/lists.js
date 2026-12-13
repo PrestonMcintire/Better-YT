@@ -6,7 +6,7 @@
 const H = require("./http");
 const ytdlp = require("./ytdlp");
 const { transaction } = require("./db");
-const { parseLink, VIDEO_ID } = require("./lib/links");
+const { parseLink, VIDEO_ID, CHANNEL_ID } = require("./lib/links");
 
 const SPECIAL = { later: "Watch later", liked: "Liked" };
 const MAX_ITEMS = 5000;
@@ -71,7 +71,7 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     return {
       title: text(cached.title, 300) || text(given.title, 300) || "YouTube video",
       channel: text(cached.channel, 200) || text(given.channel, 200),
-      channelId: /^UC[A-Za-z0-9_-]{22}$/.test(cached.channelId || given.channelId || "") ? cached.channelId || given.channelId : null,
+      channelId: CHANNEL_ID.test(cached.channelId || given.channelId || "") ? cached.channelId || given.channelId : null,
       duration: Number.isFinite(cached.duration) ? cached.duration : Number.isFinite(given.duration) ? Math.round(given.duration) : null,
     };
   }

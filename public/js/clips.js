@@ -10,8 +10,6 @@ const exact = (t) => {
   return `${duration(s)}.${tenths % 10}`;
 };
 
-const canClip = () => app.account && app.account.role !== "guest";
-
 /**
  * The clip editor for a video on the server: pick a start and end (I / O
  * keys, dragging the handles, or ±1 s), preview it on a loop, name it, save.

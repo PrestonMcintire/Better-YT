@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { CHANNEL_ID } = require("./lib/links");
 const { parseYtDlpError } = require("./lib/error-parse");
 
 /** Prefer the original language, then codecs every browser plays. */
@@ -126,14 +127,14 @@ const ID = /^[A-Za-z0-9_-]{11}$/;
 function entriesOf(data) {
   return (data.entries || [])
     .filter((e) => e && ID.test(e.id || ""))
-    .map((e) => ({ id: e.id, title: clean(e.title || e.id), duration: Number.isFinite(e.duration) ? Math.round(e.duration) : null, channel: clean(e.channel || e.uploader || "", 120) || null, channelId: /^UC[A-Za-z0-9_-]{22}$/.test(e.channel_id || "") ? e.channel_id : null }));
+    .map((e) => ({ id: e.id, title: clean(e.title || e.id), duration: Number.isFinite(e.duration) ? Math.round(e.duration) : null, channel: clean(e.channel || e.uploader || "", 120) || null, channelId: CHANNEL_ID.test(e.channel_id || "") ? e.channel_id : null }));
 }
 
 /** Lists the videos in a playlist or channel without downloading them. */
 async function listEntries(config, url, { limit = 5000 } = {}) {
   const out = await run(config, [...commonArgs(config), "--flat-playlist", "-J", "--playlist-end", String(limit), "--", url], { timeoutMs: 5 * 60 * 1000 });
   const data = JSON.parse(out);
-  const channelId = [data.channel_id, data.id].find((x) => /^UC[A-Za-z0-9_-]{22}$/.test(x || "")) || null;
+  const channelId = [data.channel_id, data.id].find((x) => CHANNEL_ID.test(x || "")) || null;
   const thumb = (name) => (data.thumbnails || []).find((t) => t.id === name)?.url || null;
   return {
     title: clean(data.channel || data.title || ""),

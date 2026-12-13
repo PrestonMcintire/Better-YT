@@ -8,6 +8,8 @@
  * soon as the video is downloaded, because the download saves its own.
  */
 const fs = require("node:fs");
+const { CHANNEL_ID } = require("./lib/links");
+const { isoDate } = require("./lib/nfo");
 const ytdlp = require("./ytdlp");
 
 const KEEP_MS = 24 * 60 * 60 * 1000;
@@ -18,14 +20,13 @@ const count = (v) => (Number.isFinite(v) && v >= 0 ? Math.round(v) : null);
 
 /** The parts of yt-dlp's info the pages use. */
 function details(id, d) {
-  const date = /^\d{8}$/.test(d.upload_date || "") ? `${d.upload_date.slice(0, 4)}-${d.upload_date.slice(4, 6)}-${d.upload_date.slice(6)}` : null;
   return {
     id,
     title: text(d.title, 300) || "YouTube video",
     channel: text(d.channel || d.uploader, 120) || null,
-    channelId: /^UC[A-Za-z0-9_-]{22}$/.test(d.channel_id || "") ? d.channel_id : null,
+    channelId: CHANNEL_ID.test(d.channel_id || "") ? d.channel_id : null,
     duration: count(d.duration),
-    uploadDate: date,
+    uploadDate: isoDate(d.upload_date),
     views: count(d.view_count),
     likes: count(d.like_count),
     commentCount: count(d.comment_count),
@@ -82,7 +83,7 @@ function createLookup({ db, config, cache, library, log }) {
     if (!file) return null;
     try {
       const d = JSON.parse(fs.readFileSync(file.replace(/\.[a-z0-9]{2,5}$/i, ".info.json"), "utf8"));
-      return { views: count(d.view_count), likes: count(d.like_count), uploadDate: /^\d{8}$/.test(d.upload_date || "") ? `${d.upload_date.slice(0, 4)}-${d.upload_date.slice(4, 6)}-${d.upload_date.slice(6)}` : null };
+      return { views: count(d.view_count), likes: count(d.like_count), uploadDate: isoDate(d.upload_date) };
     } catch {
       return null;
     }

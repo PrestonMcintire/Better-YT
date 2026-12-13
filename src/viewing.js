@@ -6,7 +6,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const H = require("./http");
 const ytdlp = require("./ytdlp");
-const { VIDEO_ID } = require("./lib/links");
+const { VIDEO_ID, CHANNEL_ID } = require("./lib/links");
+const { isoDate } = require("./lib/nfo");
 
 const COMPLETE_AT = 0.92;
 const MIN_PROGRESS_SECONDS = 10;
@@ -23,6 +24,29 @@ function createCache(db) {
     },
     set: (key, value) => put.run(key, JSON.stringify(value), Date.now()),
   };
+}
+
+/**
+ * Keeps caches from growing forever: answers from YouTube (searches, video
+ * titles, SponsorBlock segments, recommendation searches) older than 30 days,
+ * and downloaded YouTube thumbnails nobody has needed for 30 days. Anything
+ * still wanted is fetched again on its next use.
+ */
+function pruneCaches({ db, config, log }, now = Date.now()) {
+  const before = now - THUMB_CACHE_MS;
+  const rows = Number(db.prepare("DELETE FROM cache WHERE fetched_at < ?").run(before).changes);
+  let files = 0;
+  const dir = path.join(config.dataDir, "cache", "thumbs");
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { /* nothing cached yet */ }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      if (fs.statSync(file).mtimeMs < before) { fs.rmSync(file, { force: true }); files++; }
+    } catch { /* gone already */ }
+  }
+  if (rows || files) log(`[cache] removed ${rows} old answers and ${files} old thumbnails`);
+  return { rows, files };
 }
 
 function registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched = () => {}, onOpened = () => {} }) {
@@ -132,6 +156,16 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
   router.get("/api/videos/:id/preview", async (req) => {
     signedIn(req);
     const id = idParam(req);
+    // Already saved: everything is here, no need to ask YouTube.
+    const saved = library.get(id);
+    if (saved) {
+      const counts = lookup.savedCounts(id) || {};
+      return { video: {
+        id, title: saved.title, channel: saved.channel, channelId: saved.channelId, duration: saved.duration,
+        uploadDate: counts.uploadDate ?? isoDate(saved.uploadDate), views: counts.views ?? null, likes: counts.likes ?? null,
+        description: saved.description || null, thumb: saved.thumb,
+      } };
+    }
     try {
       return { video: { ...(await lookup.info(id)), thumb: thumbOf(id, false) } };
     } catch (err) {
@@ -197,7 +231,7 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
 
   router.get("/api/channels/:id", async (req) => {
     const a = signedIn(req);
-    if (!/^UC[A-Za-z0-9_-]{22}$/.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    if (!CHANNEL_ID.test(req.params.id)) throw new H.HttpError(404, "Not found.");
     let page;
     try {
       page = await channels.page(req.params.id, a.id);
@@ -211,7 +245,7 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
   });
 
   const channelParam = (req) => {
-    if (!/^UC[A-Za-z0-9_-]{22}$/.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    if (!CHANNEL_ID.test(req.params.id)) throw new H.HttpError(404, "Not found.");
     return req.params.id;
   };
   const onYouTube = (id, name) => (v) => ({ ...v, channel: name, channelId: id, thumb: thumbOf(v.id, v.inLibrary) });
@@ -248,7 +282,7 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
 
   router.post("/api/channels/:id/refresh", async (req) => {
     signedIn(req);
-    if (!/^UC[A-Za-z0-9_-]{22}$/.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    if (!CHANNEL_ID.test(req.params.id)) throw new H.HttpError(404, "Not found.");
     try {
       const { fresh } = await channels.refresh({ url: `https://www.youtube.com/channel/${req.params.id}/videos` });
       return { fresh: fresh.length };
@@ -291,4 +325,4 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
   };
 }
 
-module.exports = { registerViewing, createCache, COMPLETE_AT };
+module.exports = { registerViewing, createCache, pruneCaches, COMPLETE_AT };

@@ -11,6 +11,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { CHANNEL_ID } = require("./lib/links");
 const H = require("./http");
 const L = require("./lib/layout");
 const { transaction } = require("./db");
@@ -234,7 +235,7 @@ function createExporter({ db, config, settings }) {
         for (const s of file.subscriptions) {
           const acc = owner(s.account);
           const c = s.channel || {};
-          if (!acc || !/^UC[A-Za-z0-9_-]{22}$/.test(c.id || "")) continue;
+          if (!acc || !CHANNEL_ID.test(c.id || "")) continue;
           if (!db.prepare("SELECT 1 FROM channels WHERE id = ?").get(c.id)) {
             let dir = L.channelPaths({ channelName: c.name || c.id, channelId: c.id }).dir;
             if (db.prepare("SELECT 1 FROM channels WHERE folder = ?").get(dir)) dir = L.channelPaths({ channelName: c.id, channelId: c.id }).dir;

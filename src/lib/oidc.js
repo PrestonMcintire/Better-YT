@@ -80,14 +80,13 @@ async function verifyIdToken(doc, token, { clientId, clientSecret, nonce, now = 
     ok = clientSecret && expected.length === sig.length && crypto.timingSafeEqual(expected, sig);
   } else if (ALGS[header.alg]) {
     const [hash, opts] = ALGS[header.alg];
-    let candidates = await keysFor(doc, header.kid);
-    if (!candidates.length) candidates = await keysFor(doc, header.kid, true);
-    for (const jwk of candidates) {
+    const matches = (keys) => keys.some((jwk) => {
       try {
-        const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
-        if (crypto.verify(hash, data, { key, ...opts }, sig)) { ok = true; break; }
-      } catch { /* not this key */ }
-    }
+        return crypto.verify(hash, data, { key: crypto.createPublicKey({ key: jwk, format: "jwk" }), ...opts }, sig);
+      } catch { return false; /* not this key */ }
+    });
+    // Cached keys first; if none fit (the provider rotated them), fetch them again once.
+    ok = matches(await keysFor(doc, header.kid)) || matches(await keysFor(doc, header.kid, true));
   } else throw new Error(`The ID token uses an unsupported signature (${header.alg}).`);
   if (!ok) throw new Error("The ID token’s signature doesn’t match the provider’s keys.");
 

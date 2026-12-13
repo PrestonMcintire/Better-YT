@@ -1,5 +1,5 @@
 /* Home, search, subscriptions, channel pages, and adding from a link. */
-import { h, icon, api, app, busy, every, onPageEnd, duration, emptyState, chips, toast, dialog } from "./ui.js";
+import { h, icon, api, app, busy, every, onPageEnd, pageAlive, duration, emptyState, chips, toast, dialog } from "./ui.js";
 import { videoCard, channelChip } from "./cards.js";
 import { clipCard } from "./clips.js";
 
@@ -287,6 +287,7 @@ export async function channelView(id) {
 
   let searchTimer = 0;
   let searchSeq = 0;
+  onPageEnd(() => clearTimeout(searchTimer));
   search.addEventListener("input", () => {
     query = search.value.trim().toLowerCase();
     results = null;
@@ -328,7 +329,8 @@ export async function channelView(id) {
   refreshBtn.addEventListener("click", () => busy(refreshBtn, refreshNote, async () => {
     const r = await api("POST", `/api/channels/${ch.id}/refresh`, {});
     refreshNote.textContent = r.fresh ? `${r.fresh} new` : "Up to date";
-    setTimeout(() => app.go(location.pathname, { replace: true }), 800);
+    const alive = pageAlive();
+    setTimeout(() => { if (alive()) app.go(location.pathname, { replace: true }); }, 800);
   }));
 
   function draw() {
@@ -439,7 +441,7 @@ const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumF
 function videoPreview(id, actions, onInfo) {
   const thumb = h("img", { src: `/media/yt-thumb/${id}`, alt: "" });
   thumb.addEventListener("error", () => thumb.remove(), { once: true });
-  const length = h("span", { class: "add-length" });
+  const length = h("span", { class: "time" });
   length.hidden = true;
   const title = h("h2", { class: "add-title" }, h("span", { class: "skeleton" }), h("span", { class: "skeleton short" }));
   const meta = h("p", { class: "add-meta" }, h("span", { class: "skeleton tiny" }));

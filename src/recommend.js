@@ -2,29 +2,29 @@
  * Recommendations: private, worked out on this server from what each person
  * does here. No AI and no YouTube account: one weighted sum per video.
  *
- *   candidates  videos on the server nobody has watched yet; recent uploads
- *               listed for any channel the server knows; and a few YouTube
- *               searches built from the words in what you watch and like
- *               (refreshed in the background every 4 hours)
+ *   candidates  unwatched videos on the server; listed uploads of channels
+ *               the server knows; uploads of the channels you watch most;
+ *               and the results of topic searches (below), all refreshed in
+ *               the background every 4 hours
  *   signals     channels you finish videos from (fading over a month),
- *               subscriptions, likes, words in titles you enjoyed, newness;
- *               against: videos shown several times but never opened,
- *               "Not interested", channels you give up on early
- *   diversity   at most two per channel and four per topic, one slot for a channel you don't
- *               know yet, and a slightly shuffled tail so Home isn't the same
- *               every visit
+ *               subscriptions, likes, words in titles you enjoyed, topics,
+ *               newness; against: videos shown several times but never
+ *               opened, "Not interested", channels you give up on early
+ *   diversity   at most two per channel and four per topic, one slot for a
+ *               channel you don't know yet, and a slightly shuffled tail
  *
- * Nothing about what you watch leaves the server except those search words.
  * Topics come in two kinds, each a YouTube search kept for 4 hours:
  *   tab topics   added by hand only; each fills its own tab on Home and
  *                isn't mixed into suggestions
- *   topics       mixed into suggestions with a boost; added by hand, or
- *                automatically from words that keep coming up in what you
- *                watch and like ("auto"). Any can be paused; a removed auto
- *                topic isn't added again.
- * Each person chooses the sources (subscriptions, channels watched, automatic
- * topics, this server); admins can turn recommendations or all topic searches
- * off for everyone.
+ *   topics       mixed into suggestions; added by hand, or automatically
+ *                from words that keep coming up in what you watch and like
+ *                ("auto"). Any can be paused; a removed auto topic isn't
+ *                added again.
+ *
+ * People choose the sources (subscriptions, channels watched, automatic
+ * topics, this server) and can keep channels out ("Don't suggest from").
+ * Admins can turn recommendations or all topic searches off for everyone.
+ * Only topic words and channel IDs go to YouTube; watch history never does.
  */
 const ytdlp = require("./ytdlp");
 const { createPreferences } = require("./people");
@@ -68,7 +68,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       FROM videos v JOIN channels c ON c.id = v.channel_id`),
     listed: db.prepare(`SELECT id, title, duration, first_seen, channel_id, channel FROM (
         SELECT cv.video_id AS id, cv.title, cv.duration, cv.first_seen, c.id AS channel_id, c.name AS channel,
-          ROW_NUMBER() OVER (PARTITION BY cv.channel_id ORDER BY cv.list_order) AS n
+          ROW_NUMBER() OVER (PARTITION BY cv.channel_id ORDER BY cv.first_seen DESC, cv.list_order) AS n
         FROM channel_videos cv JOIN channels c ON c.id = cv.channel_id)
       WHERE n <= 30`),
     show: db.prepare(`INSERT INTO rec_seen (account_id, video_id, channel_id, shown, last_shown) VALUES (?, ?, ?, 1, ?)
@@ -130,7 +130,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     const terms = new Map();
     const seen = new Set();
     const add = (map, k, v) => k && map.set(k, (map.get(k) || 0) + v);
-    for (const w of q.watched.all(accountId)) {
+    const watched = q.watched.all(accountId);
+    for (const w of watched) {
       seen.add(w.video_id);
       const frac = w.duration > 0 ? w.position / w.duration : 0;
       const weight = w.completed ? 1 : frac >= 0.5 ? 0.6 : frac < 0.15 && w.position < 90 ? -0.25 : 0.3;
@@ -138,7 +139,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       add(affinity, w.channel_id, weight * fade);
       if (weight > 0) for (const t of words(w.title)) add(terms, t, weight * fade);
     }
-    const recent = q.watched.all(accountId).filter((w) => w.completed && w.title).sort((a, b) => b.updated_at - a.updated_at).map((w) => w.title).slice(0, 3);
+    const recent = watched.filter((w) => w.completed && w.title).sort((a, b) => b.updated_at - a.updated_at).map((w) => w.title).slice(0, 3);
     const likes = new Map();
     for (const l of q.liked.all(accountId)) {
       add(likes, l.channel_id, 1);
@@ -294,7 +295,6 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     return { ...c, score: total, known, reason, topic, via };
   }
 
-  /** The ranked list for one person. */
   /** What this person (and the server) allow suggestions to come from. */
   function sources(accountId) {
     const p = prefs.get(accountId).recsSources;
@@ -311,6 +311,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     return false;
   }
 
+  /** The ranked list for one person. */
   function recommend(accountId, { limit = 24, now = Date.now() } = {}) {
     const s = signals(accountId, now);
     const allow = sources(accountId);
@@ -428,7 +429,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       } else if (!fresh) searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
       const s = signals(accountId);
       const videos = list.filter((v) => VIDEO_ID.test(v.id) && !s.seen.has(v.id) && !s.feedback.get(v.id)?.hidden && !s.blocked.has(v.channelId))
-        .map((v) => ({ ...v, inLibrary: library.has?.(v.id) ?? false, thumb: library.has?.(v.id) ? `/media/thumb/${v.id}` : `/media/yt-thumb/${v.id}`, recommended: true, reason: null }));
+        .map((v) => ({ ...v, inLibrary: library.has(v.id), thumb: library.has(v.id) ? `/media/thumb/${v.id}` : `/media/yt-thumb/${v.id}`, recommended: true, reason: null }));
       return { topic: { id: t.id, name: t.name }, videos };
     },
     serverSettings: () => ({ enabled: settings.get("recsEnabled", true), topics: settings.get("recsTopics", true) }),

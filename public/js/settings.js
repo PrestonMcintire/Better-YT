@@ -1,5 +1,5 @@
 /* Preferences (yours) and Server settings (the admin's). */
-import { h, icon, api, app, busy, every, emptyState, toast, dialog, toggleButton, chips } from "./ui.js";
+import { h, icon, api, app, busy, every, pageAlive, toast, dialog, toggleButton, chips } from "./ui.js";
 import { SB } from "./player.js";
 
 const MODES = [["skip", "Skip automatically"], ["ask", "Ask (Enter skips)"], ["show", "Show on the seek bar"], ["off", "Off"]];
@@ -20,7 +20,7 @@ function topicEditor(all, kind, placeholder) {
   let topics = all.filter((t) => t.kind === kind);
   const list = h("div", { class: "topic-list" });
   const input = h("input", { class: "input slim", placeholder, maxlength: 60, "aria-label": placeholder });
-  const add = h("button", { class: "btn slim", type: "button" }, icon("plus", 16), "Add");
+  const add = h("button", { class: "btn", type: "button" }, icon("plus", 16), "Add");
   const err = h("span", { class: "error" });
   const pill = (t) => {
     const name = kind === "tab" ? `#${t.name}` : t.name;
@@ -195,9 +195,10 @@ const PANELS = {
       row("In the library", null, h("span", { class: "mono" }, `${s.system.videos} videos · ${s.system.channels} channels · ${gb(s.system.libraryBytes)}`)),
       row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))),
       row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos and anything in someone’s Watch later, Liked or playlists never are.", limit),
-      row("Recommendations", "Suggestions on Home for everyone. Off hides them on every account and stops all background YouTube searches for them.", toggleButton(s.recsEnabled, "Recommendations", (on) => put({ recsEnabled: on }))),
-      row("Topic searches", "Lets recommendations search YouTube with words from what people watch, to find new channels. Off keeps recommendations but sends no search words to YouTube.", toggleButton(s.recsTopics, "Topic searches", (on) => put({ recsTopics: on }))),
       row("Longest clip", "How long a clip anyone can make may be. Clips are saved as their own files and never cleaned up.", clipMax)),
+    section("Recommendations",
+      row("Recommendations", "Suggestions on Home for everyone. Off hides them on every account and stops all background YouTube searches for them.", toggleButton(s.recsEnabled, "Recommendations", (on) => put({ recsEnabled: on }))),
+      row("Topic searches", "Lets topics search YouTube, both the ones people add and the automatic ones. Off keeps recommendations but sends no search words to YouTube.", toggleButton(s.recsTopics, "Topic searches", (on) => put({ recsTopics: on })))),
       await cleanupSection()];
   },
   import: importPanel,
@@ -632,7 +633,8 @@ async function ytdlpSection() {
   update.addEventListener("click", () => busy(update, err, async () => {
     await api("POST", "/api/ytdlp/update", {});
     update.textContent = "Updating…";
-    for (let i = 0; i < 120; i++) {
+    const alive = pageAlive();
+    for (let i = 0; i < 120 && alive(); i++) {
       await new Promise((r) => setTimeout(r, 1000));
       const st = await api("GET", "/api/ytdlp");
       if (!st.updating) { toast(st.last?.result || "Done"); return reloadPage(); }

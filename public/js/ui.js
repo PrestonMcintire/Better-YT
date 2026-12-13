@@ -71,12 +71,17 @@ function logoMark(size = 28) {
 export const logo = (props = {}) => h(props.href ? "a" : "div", { class: "logo", ...props }, logoMark(), h("span", null, "Better", h("b", null, "YT")));
 
 export async function api(method, url, body) {
-  const res = await fetch(url, {
-    method,
-    headers: body ? { "content-type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: "same-origin",
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: body ? { "content-type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: "same-origin",
+    });
+  } catch {
+    throw Object.assign(new Error("Can’t reach your Better-YT server. Check the connection and try again."), { status: 0 });
+  }
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) throw Object.assign(new Error(data.error || "Something went wrong."), { status: res.status });
@@ -99,6 +104,11 @@ export function every(ms, fn) {
   page.life.signal.addEventListener("abort", () => clearInterval(t), { once: true });
 }
 export const onPageEnd = (fn) => page.life.signal.addEventListener("abort", fn, { once: true });
+/** For work that finishes later: true while the page that started it is still showing. */
+export function pageAlive() {
+  const { signal } = page.life;
+  return () => !signal.aborted;
+}
 
 /** Disables a button while a request runs and shows any error. */
 export async function busy(button, errorEl, fn) {

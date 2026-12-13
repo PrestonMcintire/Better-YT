@@ -44,6 +44,36 @@ The episode number is the upload month, day and a two-digit counter for that day
 
   Then enter `/old`. Copy leaves the old library as it is; Move is faster and needs no extra space but empties the old one.
 
+## Backups
+
+Better-YT copies its database every day into `data/backups/` (the last 7 are kept) and before every update; Server settings → System lists them. Video files aren't included: the media folder is their master copy, so back that up your usual way.
+
+To put a database copy back, stop Better-YT first:
+
+```bash
+docker compose stop better-yt
+docker compose run --rm better-yt node src/cli.js list
+docker compose run --rm better-yt node src/cli.js restore better-yt-auto-2026-12-13T04-55-44Z.db
+docker compose up -d
+```
+
+Server settings → System → Backup and restore saves settings, accounts, lists, progress, subscriptions and preferences as a file (passwords and secrets only with a passphrase), and restores one by merging or replacing. Everyone can export and import their own data under Preferences → My data.
+
+## Single sign-on
+
+Server settings → Sign-in works with any OpenID Connect provider (Authentik, Authelia, Keycloak, Google…). Give the provider the redirect address shown there, fill in the issuer, client ID and secret, and press Test sign-in. New people who sign in this way wait for approval under Users; accounts are never matched by email. "Single sign-on only" can be switched on once an admin has signed in with SSO. If the provider breaks, use a recovery key (Preferences → Signing in), or start Better-YT with `BYT_FORCE_PASSWORD_LOGIN=1`.
+
+## Updates
+
+Better-YT checks GitHub for new releases twice a day and shows them in Server settings → System. It never controls Docker: installing is done by `scripts/update.sh` on the server, which backs up the database, checks out the release tag, rebuilds, waits for the health check, and goes back to the previous version and database if the new one doesn't start.
+
+```bash
+crontab -e
+*/10 * * * * cd /opt/better-yt && scripts/update.sh --cron >> data/update/helper.log 2>&1
+```
+
+With the cron job, pressing Install in the app is picked up within ten minutes; "Update overnight" installs new releases between 2 and 5 am. While the repository is private, set `BETTER_YT_UPDATE_TOKEN` (a GitHub token that can read it) for the check to work.
+
 ## Testing the layout in Jellyfin or Plex
 
 ```bash

@@ -191,6 +191,13 @@ const MIGRATIONS = [
       CREATE INDEX imports_status ON imports(status);
     `,
   },
+  {
+    id: 6,
+    name: "recovery keys",
+    sql: `
+      ALTER TABLE accounts ADD COLUMN recovery_key_hash TEXT;
+    `,
+  },
 ];
 
 function open(file) {

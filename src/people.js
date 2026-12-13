@@ -61,7 +61,7 @@ function registerPeople({ router, db, config, settings, accounts, library, downl
     setHash: db.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?"),
     endSessions: db.prepare("DELETE FROM sessions WHERE account_id = ?"),
     endOtherSessions: db.prepare("DELETE FROM sessions WHERE account_id = ? AND token_hash != ?"),
-    users: db.prepare("SELECT id, name, email, role, status, created_at, last_login_at FROM accounts ORDER BY created_at"),
+    users: db.prepare("SELECT id, name, email, role, status, created_at, last_login_at, sso_subject, password_hash IS NOT NULL AS password_hash FROM accounts ORDER BY created_at"),
     admins: db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'admin' AND status = 'active'"),
     setRole: db.prepare("UPDATE accounts SET role = ? WHERE id = ?"),
     setStatus: db.prepare("UPDATE accounts SET status = ? WHERE id = ?"),
@@ -203,7 +203,7 @@ function registerPeople({ router, db, config, settings, accounts, library, downl
 
   // ---- accounts (admins) ----
 
-  const publicUser = (r) => ({ id: r.id, name: r.name, email: r.email, role: r.role, status: r.status, createdAt: r.created_at, lastLoginAt: r.last_login_at });
+  const publicUser = (r) => ({ id: r.id, name: r.name, email: r.email, role: r.role, status: r.status, createdAt: r.created_at, lastLoginAt: r.last_login_at, sso: Boolean(r.sso_subject), hasPassword: Boolean(r.password_hash) });
   function target(req) {
     const row = q.account.get(Number(req.params.id));
     if (!row) throw new H.HttpError(404, "That account doesn’t exist.");

@@ -39,7 +39,7 @@ function parseCookies(header) {
   return out;
 }
 
-function readJson(req) {
+function readJson(req, { maxBytes = MAX_BODY } = {}) {
   return new Promise((resolve, reject) => {
     const type = String(req.headers["content-type"] || "");
     if (!type.startsWith("application/json")) return reject(new HttpError(415, "Send JSON."));
@@ -47,7 +47,7 @@ function readJson(req) {
     const chunks = [];
     req.on("data", (c) => {
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > maxBytes) {
         reject(new HttpError(413, "That request is too large."));
         req.destroy();
       } else chunks.push(c);

@@ -18,14 +18,23 @@ async function start(env = {}) {
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  let cookie = "";
-  async function call(method, url, body, headers = {}) {
-    const res = await fetch(base + url, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(cookie ? { cookie } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
-    const set = res.headers.get("set-cookie");
-    if (set) cookie = set.split(";")[0];
-    const type = res.headers.get("content-type") || "";
-    return { status: res.status, headers: res.headers, body: type.includes("json") ? await res.json() : await res.text() };
+  /** A browser of its own: cookies are kept per client. */
+  function client() {
+    const jar = new Map();
+    return async function call(method, url, body, headers = {}, { redirect = "follow" } = {}) {
+      const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+      const res = await fetch(url.startsWith("http") ? url : base + url, { method, redirect, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(cookie ? { cookie } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+      for (const set of res.headers.getSetCookie()) {
+        const [pair, ...attrs] = set.split(";");
+        const i = pair.indexOf("=");
+        const name = pair.slice(0, i).trim();
+        if (/max-age=0/i.test(attrs.join(";"))) jar.delete(name); else jar.set(name, pair.slice(i + 1));
+      }
+      const type = res.headers.get("content-type") || "";
+      return { status: res.status, headers: res.headers, body: type.includes("json") ? await res.json() : await res.text() };
+    };
   }
+  const call = client();
   const code = /setup code: (\S+)/.exec(lines.join("\n"))[1];
   await call("POST", "/api/setup/complete", { code, admin: { name: "Admin", email: "admin@example.test", password: "a-test-password" }, settings: { comments: true } });
   async function until(check, ms = 5000) {
@@ -43,7 +52,7 @@ async function start(env = {}) {
     database.close();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { call, until, stop, config, database, lines, app };
+  return { call, client, base, until, stop, config, database, lines, app };
 }
 
 module.exports = { start };

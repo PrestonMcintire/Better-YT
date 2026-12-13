@@ -14,6 +14,11 @@ async function savePrefs(changes) {
 
 export async function preferencesView() {
   const p = app.prefs;
+  const said = new URLSearchParams(location.search).get("sso");
+  if (said) {
+    history.replaceState(null, "", "/preferences");
+    toast({ linked: "Single sign-on is linked to your account.", taken: "That sign-on identity already belongs to another account.", failed: "Linking didn’t work. Try again." }[said] || "");
+  }
 
   // ---- account ----
   const name = h("input", { class: "input slim", value: app.account.name, "aria-label": "Your name" });
@@ -55,13 +60,15 @@ export async function preferencesView() {
       row("Autoplay", "Play the next video when one ends.", toggleButton(p.autoplay, "Autoplay", (v) => savePrefs({ autoplay: v }))),
       row("Show comments", "Under videos that have saved comments.", toggleButton(p.showComments, "Show comments", (v) => savePrefs({ showComments: v })))),
     section("SponsorBlock", h("p", { class: "muted" }, "Segments come from the SponsorBlock community. Choose what happens to each kind."), sbRows),
+    await signInSection(),
+    myDataSection(),
     section("Sidebar", row("Order", "Drag items in the sidebar to reorder them.", h("button", { class: "btn", onClick: async () => { await savePrefs({ sidebarOrder: [] }); app.go(location.pathname, { replace: true }); } }, "Reset order"))),
     section("Keyboard shortcuts", h("dl", { class: "keys" }, keys.map(([k, what]) => [h("dt", null, h("kbd", null, k)), h("dd", null, what)]))));
 }
 
 // ---------------- server settings ----------------
 
-const TABS = [["library", "Library"], ["import", "Import videos"], ["downloads", "Downloads"], ["network", "Network"], ["users", "Users"], ["system", "System"]];
+const TABS = [["library", "Library"], ["import", "Import videos"], ["downloads", "Downloads"], ["network", "Network"], ["users", "Users"], ["signin", "Sign-in"], ["system", "System"]];
 const gb = (bytes) => (bytes == null ? "unknown" : bytes >= 1e12 ? `${(bytes / 1e12).toFixed(1)} TB` : `${(bytes / 1e9).toFixed(1)} GB`);
 
 export async function serverSettingsView() {
@@ -126,9 +133,22 @@ const PANELS = {
       role.addEventListener("change", act(() => api("PUT", `/api/users/${u.id}`, { role: role.value })));
       const me = u.id === app.account.id;
       return h("div", { class: "user-row" },
-        h("span", { class: "row-text" }, h("span", null, u.name, me ? " (you)" : "", u.status === "disabled" ? " · disabled" : ""), h("small", null, u.email)),
-        h("div", { class: "toolbar" }, role,
-          me ? null : h("button", { class: "btn", onClick: act(() => api("PUT", `/api/users/${u.id}`, { status: u.status === "active" ? "disabled" : "active" })) }, u.status === "active" ? "Disable" : "Enable"),
+        h("span", { class: "row-text" },
+          h("span", null, u.name, me ? " (you)" : "", u.status === "pending" ? h("span", { class: "tag warn" }, "Waiting for approval") : null, u.status === "disabled" ? h("span", { class: "tag" }, "Turned off") : null, u.sso ? h("span", { class: "tag" }, "SSO") : null),
+          h("small", null, u.email)),
+        h("div", { class: "toolbar" },
+          u.status === "pending" ? h("button", { class: "btn primary", onClick: act(() => api("PUT", `/api/users/${u.id}`, { status: "active" })) }, "Approve") : null,
+          u.status === "pending" && u.sso ? h("button", { class: "btn", onClick: async () => {
+            const others = users.filter((x) => x.id !== u.id && !x.sso && x.status !== "pending");
+            if (!others.length) return toast("There’s no other account to link it to.");
+            const pick = h("select", { class: "btn", "aria-label": "Account to link to" }, others.map((x) => h("option", { value: x.id }, `${x.name} (${x.email})`)));
+            if (await dialog("Link to an existing account", h("div", { class: "edit-import" }, h("p", { class: "muted" }, `${u.name} signed in with single sign-on. Link that sign-on to an account that already exists here; the waiting account goes away.`), pick), [{ label: "Cancel", value: false }, { label: "Link", value: true, primary: true }])) {
+              await act(() => api("POST", `/api/users/${u.id}/link`, { to: Number(pick.value) }))();
+            }
+          } }, "Link to…") : null,
+          role,
+          u.sso && u.status !== "pending" && u.hasPassword ? h("button", { class: "btn", onClick: act(() => api("DELETE", `/api/users/${u.id}/sso`)) }, "Unlink SSO") : null,
+          me || u.status === "pending" ? null : h("button", { class: "btn", onClick: act(() => api("PUT", `/api/users/${u.id}`, { status: u.status === "active" ? "disabled" : "active" })) }, u.status === "active" ? "Turn off" : "Turn on"),
           h("button", { class: "btn", onClick: async () => {
             const pw = h("input", { class: "input", type: "password", autocomplete: "new-password", "aria-label": "New password", autofocus: true });
             if (!(await dialog(`New password for ${u.name}`, h("label", { class: "field" }, "Password (at least 8 characters)", pw), [{ label: "Cancel", value: false }, { label: "Set password", value: true, primary: true }]))) return;
@@ -152,13 +172,14 @@ const PANELS = {
     });
     return [section("Users", err, list), section("Add an account", form)];
   },
-  system(s) {
-    return section("System",
+  signin: signInPanel,
+  async system(s) {
+    return [await updatesSection(), await backupsSection(), restoreSection(), section("System",
       row("Better-YT", null, h("span", { class: "mono" }, s.system.version)),
       row("Video downloader (yt-dlp)", null, h("span", { class: "mono" }, s.system.ytdlp || "unknown")),
       row("Data folder", null, h("span", { class: "mono" }, s.system.dataDir)),
       row("Media folder", null, h("span", { class: "mono" }, s.system.mediaDir)),
-      row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))));
+      row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))))];
   },
 };
 
@@ -285,4 +306,204 @@ async function importPanel() {
   every(1500, () => { if (st.looking || st.job.running) refresh().catch(() => {}); });
   wrap.append(...sources, err, review);
   return wrap;
+}
+
+// ---------------- sign-in, backups, updates ----------------
+
+const PART_NAMES = { settings: "Server settings", accounts: "Accounts", lists: "Lists and playlists", progress: "Watch progress", subscriptions: "Subscriptions", preferences: "Preferences" };
+
+function saveFile(name, data) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const a = h("a", { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function pickFile() {
+  return new Promise((resolve) => {
+    const input = h("input", { type: "file", accept: "application/json,.json", hidden: true });
+    input.addEventListener("change", async () => {
+      const f = input.files[0];
+      input.remove();
+      if (!f) return resolve(null);
+      try { resolve({ name: f.name, data: JSON.parse(await f.text()) }); } catch { toast("That file isn’t a Better-YT export."); resolve(null); }
+    });
+    document.body.append(input);
+    input.click();
+  });
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+async function signInSection() {
+  const me = await api("GET", "/api/me/sign-in");
+  const rows = [];
+  if (me.sso.enabled) {
+    rows.push(row("Single sign-on", me.linked ? "Your account is linked. You can sign in with the sign-on button." : "Link your account to sign in with the sign-on button.",
+      me.linked
+        ? h("button", { class: "btn", onClick: async () => {
+          try { await api("DELETE", "/api/me/sso"); toast("Unlinked"); app.go("/preferences", { replace: true }); } catch (e) { toast(e.message); }
+        } }, "Unlink")
+        : h("a", { class: "btn", href: "/auth/sso/start?mode=link", onClick: (e) => { e.stopPropagation(); } }, "Link")));
+  }
+  rows.push(row("Recovery key", me.hasRecoveryKey ? "You have a recovery key. Making a new one replaces it." : "Gets you in if single sign-on or your password stops working. Each key works once.",
+    h("button", { class: "btn", onClick: async () => {
+      if (me.hasRecoveryKey && !(await dialog("Make a new recovery key?", "Your current key will stop working.", [{ label: "Cancel", value: false }, { label: "Make a new key", value: true, primary: true }]))) return;
+      try {
+        const { key } = await api("POST", "/api/me/recovery-key", {});
+        await dialog("Your recovery key", h("div", { class: "edit-import" }, h("p", { class: "muted" }, "Write it down or keep it in a password manager. It won’t be shown again."), h("p", { class: "path key" }, key)), [{ label: "I’ve saved it", value: true, primary: true }]);
+        app.go("/preferences", { replace: true });
+      } catch (e) { toast(e.message); }
+    } }, me.hasRecoveryKey ? "Make a new key" : "Make a key")));
+  return section("Signing in", ...rows);
+}
+
+function myDataSection() {
+  return section("My data",
+    row("Export", "Your lists, playlists, watch progress, subscriptions and preferences, as a file. Videos aren’t included.",
+      h("button", { class: "btn", onClick: async () => { try { saveFile(`better-yt-my-data-${today()}.json`, await api("GET", "/api/me/export")); } catch (e) { toast(e.message); } } }, "Export")),
+    row("Import", "Adds what’s in a file you exported, here or on another Better-YT. Nothing is removed.",
+      h("button", { class: "btn", onClick: async () => {
+        const f = await pickFile();
+        if (!f) return;
+        try {
+          const { restored } = await api("POST", "/api/me/import", { file: f.data });
+          toast(`Imported: ${Object.entries(restored).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing new"}`);
+        } catch (e) { toast(e.message); }
+      } }, "Import…")));
+}
+
+async function signInPanel() {
+  const st = await api("GET", "/api/sso");
+  const c = st.sso;
+  const err = h("p", { class: "error", role: "alert" });
+  const input = (label, key, extra = {}) => h("label", { class: "field" }, label, h("input", { class: "input", name: key, value: c[key] || "", ...extra }));
+  const copy = h("button", { class: "btn", onClick: async () => { try { await navigator.clipboard.writeText(st.redirectUri); toast("Copied"); } catch { toast("Select the address and copy it."); } } }, "Copy");
+  const form = h("form", { class: "add-user" },
+    input("Issuer address", "issuer", { placeholder: "https://auth.example.com/application/o/better-yt/" }),
+    input("Client ID", "clientId"),
+    input("Client secret", "clientSecret", { type: "password", value: "", placeholder: c.hasSecret ? "Saved; type to replace" : "", autocomplete: "off" }),
+    input("Button text", "label"),
+    input("Scopes", "scopes"));
+  const save = h("button", { class: "btn primary" }, "Save");
+  save.addEventListener("click", () => busy(save, err, async () => {
+    const d = Object.fromEntries(new FormData(form));
+    if (!d.clientSecret) delete d.clientSecret;
+    await api("PUT", "/api/sso", d);
+    toast("Saved");
+    app.go(location.pathname + location.search, { replace: true });
+  }));
+  const set = (changes) => api("PUT", "/api/sso", changes).then(() => app.go(location.pathname + location.search, { replace: true }));
+  const t = st.lastTest;
+  const testResult = t ? h("p", { class: t.ok ? "ok" : "error" }, t.ok
+    ? `It works: signed in as ${t.name || t.email || t.subject}${t.email ? ` (${t.email})` : ""}. ${t.linkedTo ? `Linked to ${t.linkedTo}.` : "Not linked to any account yet."}`
+    : `It didn’t work: ${t.error}`) : null;
+  return [
+    section("1. Give your provider this address",
+      h("p", { class: "muted" }, "In Authentik, Authelia, Keycloak, Google or another OpenID Connect provider, make an application and set its redirect (callback) address to:"),
+      h("div", { class: "toolbar" }, h("span", { class: "path grow" }, st.redirectUri), copy),
+      h("p", { class: "muted small" }, "It must match exactly, including http or https. If Better-YT is behind a reverse proxy, open this page through the proxy's address.")),
+    section("2. Fill in what the provider gave you", form, err, h("div", { class: "toolbar" }, save)),
+    section("3. Test and turn on",
+      row("Test", "Signs in at the provider and shows who came back, without changing anything.", h("a", { class: "btn", href: "/auth/sso/start?mode=test", onClick: (e) => e.stopPropagation() }, "Test sign-in")),
+      testResult,
+      row("Sign-on button", "Shows the button on the sign-in page. New people who sign in this way wait for you to approve them under Users.",
+        toggleButton(c.enabled, "Show the sign-on button", (on) => set({ enabled: on }))),
+      row("Single sign-on only", st.adminSignedIn
+        ? "Turns off password sign-in. Recovery keys still work, and BYT_FORCE_PASSWORD_LOGIN=1 on the server turns passwords back on."
+        : "Available after an admin has signed in with single sign-on, so you can’t lock yourself out. Link your account in Preferences, then sign in with the button.",
+        st.adminSignedIn ? toggleButton(c.ssoOnly, "Single sign-on only", (on) => set({ ssoOnly: on })) : h("span", { class: "mono" }, "Not yet")),
+      st.forcePassword ? h("p", { class: "notice" }, "BYT_FORCE_PASSWORD_LOGIN=1 is set, so passwords work even with single sign-on only.") : null),
+  ];
+}
+
+async function updatesSection() {
+  const u = await api("GET", "/api/updates");
+  const reload = () => app.go(location.pathname + location.search, { replace: true });
+  const checkBtn = h("button", { class: "btn" }, "Check now");
+  const err = h("span", { class: "error" });
+  checkBtn.addEventListener("click", () => busy(checkBtn, err, async () => { await api("POST", "/api/updates/check", {}); reload(); }));
+  const helper = u.helper ? h("p", { class: u.helper.state === "failed" ? "error" : "mono" }, `Last update: ${u.helper.message} (${new Date(u.helper.at).toLocaleString()})`) : null;
+  let status;
+  if (u.request) {
+    status = [h("p", { class: "notice" }, `Waiting for the update helper to install ${u.request.version}. The database was backed up first (${u.request.backup}). On the server, run scripts/update.sh, or let its cron job pick it up.`),
+      h("button", { class: "btn", onClick: () => api("DELETE", "/api/updates/apply").then(reload) }, "Cancel")];
+  } else if (u.available) {
+    const install = h("button", { class: "btn primary" }, `Install ${u.latest}`);
+    install.addEventListener("click", async () => {
+      if (!(await dialog(`Install ${u.latest}?`, "Better-YT backs up its database, then asks the update helper on the server to install the new version and restart. If it doesn’t start, the helper goes back to this version and database.", [{ label: "Cancel", value: false }, { label: "Install", value: true, primary: true }]))) return;
+      try { await api("POST", "/api/updates/apply", {}); reload(); } catch (e) { toast(e.message); }
+    });
+    status = [h("p", { class: "ok" }, `${u.latest} is available.`), u.notes ? h("details", { class: "desc" }, h("summary", null, "What’s new"), h("p", null, u.notes)) : null, h("div", { class: "toolbar" }, install)];
+  } else {
+    status = u.error && !u.latest ? null : h("p", { class: "muted" }, u.latest ? "You’re up to date." : "No release found yet.");
+  }
+  return section("Updates",
+    row("This version", null, h("span", { class: "mono" }, u.current)),
+    row("Latest release", u.checkedAt ? `Checked ${new Date(u.checkedAt).toLocaleString()} from github.com/${u.repo}` : `Checked twice a day from github.com/${u.repo}`, h("div", { class: "toolbar" }, h("span", { class: "mono" }, u.latest || "—"), checkBtn)),
+    u.error ? h("p", { class: "error" }, `Couldn’t check: ${u.error}`) : null, err,
+    status,
+    row("Update overnight", "Lets the update helper install new releases automatically between 2 and 5 am.", toggleButton(u.autoUpdate, "Update overnight", (on) => api("PUT", "/api/updates/settings", { autoUpdate: on }))),
+    helper);
+}
+
+async function backupsSection() {
+  const { backups } = await api("GET", "/api/backups");
+  const reload = () => app.go(location.pathname + location.search, { replace: true });
+  const KIND = { auto: "Daily", manual: "Made by hand", "pre-update": "Before an update", "pre-restore": "Before a restore" };
+  const now = h("button", { class: "btn" }, "Back up now");
+  const err = h("span", { class: "error" });
+  now.addEventListener("click", () => busy(now, err, async () => { await api("POST", "/api/backups", {}); toast("Backed up"); reload(); }));
+  return section("Database backups",
+    h("p", { class: "muted" }, "A copy of Better-YT’s database is made every day (the last 7 are kept) and before every update. Videos aren’t included: the media folder is their master copy. To put one back, stop Better-YT and run: node src/cli.js restore <name>"),
+    h("div", { class: "toolbar" }, now, err),
+    h("div", { class: "user-list" }, backups.length ? backups.map((b) => h("div", { class: "user-row" },
+      h("span", { class: "row-text" }, h("span", null, new Date(b.at).toLocaleString()), h("small", { class: "mono" }, `${KIND[b.kind] || b.kind} · ${(b.bytes / 1e6).toFixed(1)} MB · ${b.name}`)),
+      h("div", { class: "toolbar" },
+        h("a", { class: "btn", href: `/api/backups/${encodeURIComponent(b.name)}`, download: b.name }, "Download"),
+        h("button", { class: "btn", onClick: async () => {
+          if (await dialog("Delete this backup?", b.name, [{ label: "Cancel", value: false }, { label: "Delete", value: true, primary: true, danger: true }])) { await api("DELETE", `/api/backups/${encodeURIComponent(b.name)}`); reload(); }
+        } }, "Delete"))))
+      : [h("p", { class: "muted" }, "No backups yet. The first daily one is made shortly after Better-YT starts.")]));
+}
+
+function restoreSection() {
+  const boxes = (prefix) => Object.entries(PART_NAMES).map(([k, label]) => h("label", { class: "check-row" }, h("input", { type: "checkbox", name: `${prefix}-${k}`, value: k, checked: true }), h("span", null, label)));
+  const chosen = (el, prefix) => [...el.querySelectorAll(`input[name^="${prefix}-"]:checked`)].map((i) => i.value);
+
+  const exportBox = h("div", { class: "check-list two" }, boxes("ex"));
+  const pass = h("input", { class: "input slim wide", type: "password", autocomplete: "new-password", placeholder: "Optional, at least 8 characters", "aria-label": "Passphrase for passwords and secrets" });
+  const exErr = h("span", { class: "error" });
+  const exBtn = h("button", { class: "btn primary" }, "Export");
+  exBtn.addEventListener("click", () => busy(exBtn, exErr, async () => {
+    const data = await api("POST", "/api/export", { parts: chosen(exportBox, "ex"), passphrase: pass.value });
+    saveFile(`better-yt-export-${today()}.json`, data);
+  }));
+
+  const reBox = h("div", { class: "check-list two" }, boxes("re"));
+  const mode = h("select", { class: "btn", "aria-label": "Merge or replace" }, h("option", { value: "merge" }, "Merge: add what’s missing"), h("option", { value: "replace" }, "Replace: clear the chosen parts first"));
+  const rePass = h("input", { class: "input slim wide", type: "password", autocomplete: "off", placeholder: "Only if the file was locked", "aria-label": "Passphrase of the file" });
+  const reErr = h("span", { class: "error" });
+  const reBtn = h("button", { class: "btn" }, "Choose a file and restore…");
+  reBtn.addEventListener("click", () => busy(reBtn, reErr, async () => {
+    const f = await pickFile();
+    if (!f) return;
+    const parts = chosen(reBox, "re");
+    if (mode.value === "replace") {
+      if (!(await dialog("Replace data?", `The chosen parts (${parts.map((p) => PART_NAMES[p]).join(", ")}) are cleared and replaced with what’s in ${f.name}. Accounts are only ever added, never removed. The database is backed up first.`, [{ label: "Cancel", value: false }, { label: "Continue", value: true, primary: true, danger: true }]))) return;
+      if (!(await dialog("Are you sure?", "This can only be undone by restoring the backup made just before it.", [{ label: "Cancel", value: false }, { label: "Replace", value: true, primary: true, danger: true }]))) return;
+    }
+    const r = await api("POST", "/api/export/restore", { file: f.data, parts, mode: mode.value, passphrase: rePass.value });
+    toast(`Restored: ${Object.entries(r.restored).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing new"}${r.backup ? `. Backup: ${r.backup}` : ""}`);
+  }));
+
+  return section("Backup and restore",
+    h("p", { class: "muted" }, "Save Better-YT’s settings and everyone’s data as a file, to keep or to move to another server. Video files aren’t included."),
+    h("h3", null, "Export"), exportBox,
+    row("Passphrase", "Passwords, recovery keys and secrets (the proxy and sign-on secret) are only included when you set one. Keep it safe: it can’t be recovered.", pass),
+    h("div", { class: "toolbar" }, exBtn, exErr),
+    h("h3", null, "Restore"), reBox,
+    h("div", { class: "toolbar" }, mode, rePass), h("div", { class: "toolbar" }, reBtn, reErr));
 }

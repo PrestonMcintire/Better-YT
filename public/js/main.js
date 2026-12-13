@@ -121,25 +121,54 @@ function setupView() {
 }
 
 // ---------- sign in ----------
+const SSO_NOTES = {
+  pending: "You’re signed in with single sign-on, but an admin needs to approve your account first. Try again once they have.",
+  disabled: "This account is turned off. Ask an admin.",
+  failed: "Single sign-on didn’t work. Try again, or ask an admin to check the server log.",
+};
+
 function signInView() {
   document.title = "Sign in · Better-YT";
-  const error = h("p", { class: "error", role: "alert" });
-  const submit = h("button", { class: "btn primary", type: "submit" }, "Sign in");
-  const form = h("form", { class: "card" },
-    h("h1", null, "Sign in"),
-    h("label", { class: "field" }, "Email", h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, autofocus: true })),
-    h("label", { class: "field" }, "Password", h("input", { class: "input", name: "password", type: "password", autocomplete: "current-password", required: true })),
-    error, submit);
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const f = new FormData(form);
-    busy(submit, error, async () => {
-      const { account } = await api("POST", "/api/auth/sign-in", { email: f.get("email"), password: f.get("password") });
-      app.account = account;
-      start();
+  const sso = app.status.sso || { enabled: false };
+  const note = SSO_NOTES[new URLSearchParams(location.search).get("sso")];
+  if (note) history.replaceState(null, "", "/");
+  let recovering = false;
+  const main = h("main", { class: "narrow small" });
+
+  function draw() {
+    const error = h("p", { class: "error", role: "alert" });
+    const submit = h("button", { class: "btn primary", type: "submit" }, recovering ? "Sign in with the key" : "Sign in");
+    const ssoButton = sso.enabled ? h("a", { class: `btn ${sso.only ? "primary" : ""} wide`, href: "/auth/sso/start" }, sso.label) : null;
+    const fields = recovering
+      ? [h("p", { class: "muted" }, "Enter your email and one of your recovery keys. Each key works once."),
+        h("label", { class: "field" }, "Email", h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, autofocus: true })),
+        h("label", { class: "field" }, "Recovery key", h("input", { class: "input", name: "key", autocomplete: "off", spellcheck: "false", autocapitalize: "characters", required: true }))]
+      : [h("label", { class: "field" }, "Email", h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, autofocus: !sso.only })),
+        h("label", { class: "field" }, "Password", h("input", { class: "input", name: "password", type: "password", autocomplete: "current-password", required: true }))];
+    const showForm = recovering || !sso.only;
+    const form = h("form", { class: "card" },
+      h("h1", null, "Sign in"),
+      note ? h("p", { class: "notice", role: "status" }, note) : null,
+      ssoButton,
+      ssoButton && showForm && !recovering ? h("div", { class: "or" }, "or") : null,
+      showForm ? [fields, error, submit] : null,
+      h("button", { class: "link-btn muted", type: "button", onClick: () => { recovering = !recovering; draw(); } }, recovering ? "Back to signing in" : "Lost access? Use a recovery key"));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const f = new FormData(form);
+      busy(submit, error, async () => {
+        const { account } = recovering
+          ? await api("POST", "/api/auth/recover", { email: f.get("email"), key: f.get("key") })
+          : await api("POST", "/api/auth/sign-in", { email: f.get("email"), password: f.get("password") });
+        app.account = account;
+        start();
+      });
     });
-  });
-  render(h("div", { class: "centered" }, h("main", { class: "narrow small" }, logo(), form)));
+    main.replaceChildren(logo(), form);
+    main.querySelector("[autofocus]")?.focus();
+  }
+  draw();
+  render(h("div", { class: "centered" }, main));
 }
 
 // ---------- app shell ----------
@@ -329,6 +358,7 @@ function shell() {
 document.addEventListener("click", (e) => {
   const a = e.target.closest("a[href^='/']");
   if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || a.target || a.hasAttribute("download")) return;
+  if (/^\/(auth|api|media)\//.test(a.getAttribute("href"))) return;
   if (!app.account) return;
   e.preventDefault();
   go(a.getAttribute("href"));

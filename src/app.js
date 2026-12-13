@@ -18,6 +18,9 @@ const { registerLists } = require("./lists");
 const { registerPeople } = require("./people");
 const { registerExtras } = require("./extras");
 const { createImporter, registerImport } = require("./importer");
+const { registerSso } = require("./sso");
+const { createSnapshots, createExporter, registerBackup } = require("./backup");
+const { registerUpdates } = require("./updates");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
@@ -49,6 +52,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   }
 
   ytdlp.setProxy(settings.get("proxy", ""));
+  const sso = registerSso({ router, db, config, settings, accounts, setSession: (...a) => setSession(...a), isHttps: (r) => isHttps(r), signedIn, admin, log });
   const configured = () => accounts.count() > 0;
   if (!configured()) gate.issue();
 
@@ -59,7 +63,9 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   function setSession(req, res, accountId) {
     const { token, maxAgeSeconds } = accounts.startSession(accountId);
     const secure = isHttps(req) ? "; Secure" : "";
-    res.setHeader("Set-Cookie", `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`);
+    const cookie = `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
+    if (res) res.setHeader("Set-Cookie", cookie);
+    return cookie;
   }
 
   function clientIp(req) {
@@ -91,6 +97,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     version: config.version,
     configured: configured(),
     account: req.account,
+    sso: sso.publicConf(),
   }));
 
   router.post("/api/setup/code", async (req) => {
@@ -123,6 +130,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   });
 
   router.post("/api/auth/sign-in", async (req, res) => {
+    if (sso.ssoOnly()) throw new H.HttpError(403, "This server uses single sign-on. Use the sign-on button, or a recovery key.");
     const ip = clientIp(req);
     if (tooManyFailures(ip)) throw new H.HttpError(429, "Too many attempts. Wait 15 minutes and try again.");
     const body = await H.readJson(req);
@@ -248,6 +256,9 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   const lists = registerLists({ router, db, config, library, downloads, signedIn, canDownload });
   const importer = createImporter({ db, config, library, settings, accounts, log, sleep });
   registerImport({ router, db, importer, lists, admin });
+  const snapshots = createSnapshots({ db, config, log, auto: autoCheck });
+  registerBackup({ router, db, config, settings, snapshots, exporter: createExporter({ db, config, settings }), signedIn, admin });
+  const updates = registerUpdates({ router, config, settings, snapshots, admin, log, autoCheck });
   registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
   registerExtras({ router, db, config, library, signedIn, cache: createCache(db), log });
 
@@ -260,7 +271,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     const url = new URL(req.url, "http://local");
     const { pathname } = url;
     try {
-      if (pathname.startsWith("/api/")) {
+      if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) {
         if (req.method !== "GET" && req.method !== "HEAD" && !H.sameOrigin(req)) {
           throw new H.HttpError(403, "Request blocked: it didn't come from this site.");
         }
@@ -300,7 +311,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     }
   }
 
-  handle.close = () => (channels.close(), downloads.close());
+  handle.close = () => (channels.close(), downloads.close(), snapshots.close(), updates.close());
   handle.channels = channels;
   handle.importer = importer;
   return handle;

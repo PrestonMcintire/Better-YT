@@ -19,6 +19,11 @@ if (args.includes("--dump-json") && args.includes("--skip-download")) {
   process.stdout.write(JSON.stringify({
     id, title: `Looked up ${id}`, description: "From YouTube.", channel: "Bench Lab", channel_id: "UCbenchLabTest0000000001",
     upload_date: "20240105", duration: 77, webpage_url: url, formats: [{ huge: true }],
+    view_count: 12345, like_count: 678, comment_count: 2,
+    comments: args.includes("--write-comments") ? [
+      { id: "top1", text: "First!", author: "@viewer", like_count: 5, timestamp: 1700000000, parent: "root" },
+      { id: "rep1", text: "Not quite", author: "@other", like_count: 1, timestamp: 1700000100, parent: "top1" },
+    ] : undefined,
   }));
   process.exit(0);
 }
@@ -78,6 +83,7 @@ function finish() {
     channel_id: "UCbenchLabTest0000000001",
     upload_date: process.env.FAKE_DATE || "20260312",
     duration: 125,
+    like_count: 678,
     formats: [{ huge: true }],
     comments: args.includes("--write-comments") ? [{ id: "c1", text: "nice" }] : undefined,
     webpage_url: url,

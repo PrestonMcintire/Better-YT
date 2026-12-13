@@ -400,3 +400,14 @@ kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px 
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 @media (max-width: 700px) { .add-preview { grid-template-columns: 1fr; } }
+
+/* ---- views, likes and dislikes under the title ---- */
+.watch-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; color: var(--muted); font-size: 14px; margin-top: -4px; }
+.watch-stats-text:empty { display: none; }
+.votes { display: inline-flex; align-items: center; gap: 12px; }
+.votes:empty { display: none; }
+.vote { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 600; }
+.flip { display: inline-flex; transform: rotate(180deg); }
+.vote-bar { width: 90px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.vote-bar span { display: block; height: 100%; background: var(--text); }
+.small-note { font-size: 12px; flex-basis: 100%; }

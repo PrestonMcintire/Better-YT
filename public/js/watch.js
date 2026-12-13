@@ -1,5 +1,8 @@
 /* The video page: player, actions, description, comments, queue and Up next. */
 import { h, icon, api, app, busy, every, duration, timeAgo, toast, chips, onPageEnd } from "./ui.js";
+
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const plural = (n, word) => `${compact.format(n)} ${word}${n === 1 ? "" : "s"}`;
 import { videoCard, videoMenu, saveDialog, channelChip } from "./cards.js";
 import { createPlayer } from "./player.js";
 import { playQueue, queuePanel } from "./playqueue.js";
@@ -113,8 +116,20 @@ export async function watchView(id) {
   const save = h("button", { class: "btn pill", onClick: () => saveDialog(v).catch((err) => toast(err.message)) }, icon("save", 18), "Save");
 
   const ch = data.channel;
-  const desc = v.description ? h("details", { class: "desc" }, h("summary", null, v.description.split("\n")[0].slice(0, 140) || "Description"), h("p", null, v.description)) : null;
-  const comments = v.inLibrary && prefs.showComments ? commentsSection(v.id) : null;
+  const descSlot = h("div", { class: "desc-slot" });
+  const drawDesc = (text) => descSlot.replaceChildren(text ? h("details", { class: "desc" }, h("summary", null, text.split("\n")[0].slice(0, 140) || "Description"), h("p", null, text)) : "");
+  drawDesc(v.description);
+  const stats = statsRow(v);
+  // A video that isn't saved: look up its details (kept on the server for a day).
+  if (!v.inLibrary && !v.looked) {
+    api("GET", `/api/videos/${v.id}/preview`).then(({ video: info }) => {
+      if (!descSlot.isConnected) return;
+      Object.assign(v, { description: info.description, views: info.views, likes: info.likes, uploadDate: info.uploadDate });
+      drawDesc(info.description);
+      stats.refresh();
+    }, () => {});
+  }
+  const comments = prefs.showComments ? commentsSection(v.id, v.inLibrary) : null;
 
   // ---- the side: queue, then Up next ----
   const queueSlot = h("div");
@@ -123,11 +138,11 @@ export async function watchView(id) {
 
   return h("div", { class: "watch-layout" },
     h("div", { class: "watch" }, stage, streamBar,
-      h("h1", { class: "watch-title" }, v.title),
+      h("h1", { class: "watch-title" }, v.title), stats.el,
       h("div", { class: "toolbar watch-actions" },
         ch ? channelChip(ch) : v.channel ? h("span", null, v.channel) : null, ch ? subscribeButton(ch) : null,
         h("span", { class: "spacer" }), like, later, save, videoMenu(v)),
-      desc, comments),
+      descSlot, comments),
     h("aside", { class: "up-next" }, queueSlot,
       h("h2", null, "Up next"),
       data.upNext.length ? data.upNext.map((x) => videoCard(x)) : h("p", { class: "muted" }, "Download more videos to see them here.")));
@@ -153,7 +168,44 @@ function notSavedStage(v, why = "") {
     h("div", { class: "not-saved-body" }, h("strong", null, "Not on your server yet"), why ? h("span", { class: "muted" }, why) : null, btn, note, error));
 }
 
-function commentsSection(id) {
+/** Views and upload date, then likes and (for people who turned them on) estimated dislikes. */
+function statsRow(v) {
+  const left = h("span", { class: "watch-stats-text" });
+  const votes = h("span", { class: "votes" });
+  const el = h("div", { class: "watch-stats" }, left, votes);
+  let counts = { views: v.views ?? null, likes: v.likes ?? null, dislikes: null };
+  const day = (d) => {
+    const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(d || "");
+    return m ? new Date(`${m[1]}-${m[2]}-${m[3]}T12:00:00`).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : null;
+  };
+  function draw() {
+    left.textContent = [counts.views != null ? plural(counts.views, "view") : null, day(v.uploadDate)].filter(Boolean).join(" · ");
+    const bits = [];
+    if (counts.likes != null) bits.push(h("span", { class: "vote", title: `${counts.likes.toLocaleString()} likes on YouTube` }, icon("liked", 16), compact.format(counts.likes)));
+    if (counts.dislikes != null) {
+      bits.push(h("span", { class: "vote", title: `About ${counts.dislikes.toLocaleString()} dislikes, estimated by Return YouTube Dislike` }, h("span", { class: "flip" }, icon("liked", 16)), compact.format(counts.dislikes)));
+      const total = (counts.likes || 0) + counts.dislikes;
+      if (total > 0) {
+        const fill = h("span");
+        fill.style.width = `${((counts.likes || 0) / total) * 100}%`;
+        bits.push(h("span", { class: "vote-bar", "aria-hidden": "true" }, fill));
+      }
+    }
+    votes.replaceChildren(...bits);
+    el.hidden = !left.textContent && !bits.length;
+  }
+  function refresh() {
+    api("GET", `/api/videos/${v.id}/votes`).then((r) => {
+      counts = { views: r.views ?? v.views ?? null, likes: r.likes ?? v.likes ?? null, dislikes: r.dislikes };
+      draw();
+    }, () => {});
+  }
+  draw();
+  refresh();
+  return { el, refresh };
+}
+
+function commentsSection(id, inLibrary) {
   let sort = "Top";
   let offset = 0;
   const list = h("div", { class: "comments-list" });
@@ -172,8 +224,25 @@ function commentsSection(id) {
   async function load(reset) {
     if (reset) { offset = 0; list.replaceChildren(); }
     const r = await api("GET", `/api/videos/${id}/comments?sort=${sort === "Newest" ? "new" : "top"}&offset=${offset}`);
-    if (!r.saved) { section.hidden = true; return; }
-    head.replaceChildren(h("h2", null, `Comments · ${r.total.toLocaleString()}`), chips(["Top", "Newest"], sort, (s) => { sort = s; load(true); }, "Sort comments"));
+    if (!r.saved && !r.fetched) {
+      if (inLibrary) { section.hidden = true; return; }
+      const get = h("button", { class: "btn" }, "Load comments from YouTube");
+      const note = h("span", { class: "muted" });
+      const error = h("p", { class: "error", role: "alert" });
+      get.addEventListener("click", () => busy(get, error, async () => {
+        note.textContent = "This can take a minute on popular videos…";
+        try {
+          await api("POST", `/api/videos/${id}/comments/fetch`, {});
+        } finally { note.textContent = ""; }
+        await load(true);
+      }));
+      head.replaceChildren(h("h2", null, "Comments"));
+      list.replaceChildren(h("div", { class: "toolbar" }, get, note), error);
+      return;
+    }
+    head.replaceChildren(h("h2", null, `Comments · ${r.total.toLocaleString()}`), chips(["Top", "Newest"], sort, (s) => { sort = s; load(true); }, "Sort comments"),
+      r.fetched ? h("span", { class: "muted small-note" }, "Top comments from YouTube. Removed after a day unless the video is downloaded.") : null);
+    if (!offset) list.replaceChildren();
     for (const t of r.threads) {
       const replies = t.replies.length ? h("details", { class: "replies" }, h("summary", null, `${t.replies.length} repl${t.replies.length > 1 ? "ies" : "y"}`), t.replies.map(comment)) : null;
       list.append(h("div", { class: "thread" }, comment(t), replies));

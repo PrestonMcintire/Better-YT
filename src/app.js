@@ -22,6 +22,7 @@ const { registerSso } = require("./sso");
 const { createSnapshots, createExporter, registerBackup } = require("./backup");
 const { registerUpdates } = require("./updates");
 const { createCleanup, registerCleanup } = require("./cleanup");
+const { createLookup } = require("./lookup");
 const { createYtdlpInstaller, registerYtdlp } = require("./ytdlp-install");
 const { createInvidious, registerInvidious } = require("./invidious");
 
@@ -38,7 +39,8 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   const library = createLibrary({ db, config });
   let cleanup = null;
   const downloads = createDownloads({ db, config, library, log, sleep, onFiled: () => cleanup?.run() });
-  cleanup = createCleanup({ db, library, settings, log, auto: autoCheck });
+  const lookup = createLookup({ db, config, cache: createCache(db), library, log });
+  cleanup = createCleanup({ db, library, settings, log, auto: autoCheck, onRun: (now) => lookup.purge(now) });
   const channels = createChannels({ db, config, library, downloads, log, autoCheck, pauseMs: autoCheck ? 3000 : 0 });
 
   function signedIn(req) {
@@ -256,7 +258,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     return req.method === "HEAD" ? res.end() : fs.createReadStream(file).pipe(res);
   }
 
-  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log, onWatched: (id) => cleanup.touched(id) });
+  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched: (id) => cleanup.touched(id) });
   registerCleanup({ router, cleanup, admin });
   const installer = createYtdlpInstaller({ config, settings, log, autoCheck });
   registerYtdlp({ router, config, settings, installer, admin });
@@ -270,7 +272,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   registerBackup({ router, db, config, settings, snapshots, exporter: createExporter({ db, config, settings }), signedIn, admin });
   const updates = registerUpdates({ router, config, settings, snapshots, admin, log, autoCheck });
   registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
-  registerExtras({ router, db, config, library, signedIn, cache: createCache(db), log });
+  registerExtras({ router, db, config, library, lookup, signedIn, cache: createCache(db), log });
 
   const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
 
@@ -331,6 +333,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   handle.channels = channels;
   handle.importer = importer;
   handle.cleanup = cleanup;
+  handle.lookup = lookup;
   handle.installer = installer;
   return handle;
 }

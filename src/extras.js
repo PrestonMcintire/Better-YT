@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const H = require("./http");
 const { VIDEO_ID } = require("./lib/links");
-const { SB_CATEGORIES } = require("./people");
+const { SB_CATEGORIES, createPreferences } = require("./people");
 
 const SEGMENTS_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 const THREADS_PER_PAGE = 20;
@@ -43,7 +43,8 @@ function threads(list, sort) {
   return top;
 }
 
-function registerExtras({ router, db, config, library, signedIn, cache, log }) {
+function registerExtras({ router, db, config, library, lookup, signedIn, cache, log }) {
+  const prefs = createPreferences(db);
   const base = (config.sponsorblockUrl || "https://sponsor.ajay.app").replace(/\/+$/, "");
   const local = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(base);
 
@@ -108,11 +109,53 @@ function registerExtras({ router, db, config, library, signedIn, cache, log }) {
       log(`[comments] ${req.params.id}: ${err.message}`);
       list = null;
     }
-    if (!list) return { total: 0, threads: [], more: false, saved: false };
+    let fetched = false;
+    if (!list) {
+      list = lookup.cachedComments(req.params.id);
+      fetched = Boolean(list);
+    }
+    if (!list) return { total: 0, threads: [], more: false, saved: false, fetched: false };
     const sort = url.searchParams.get("sort") === "new" ? "new" : "top";
     const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
     const all = threads(list, sort);
-    return { total: list.length, threads: all.slice(offset, offset + THREADS_PER_PAGE), more: offset + THREADS_PER_PAGE < all.length, saved: true };
+    return { total: list.length, threads: all.slice(offset, offset + THREADS_PER_PAGE), more: offset + THREADS_PER_PAGE < all.length, saved: !fetched, fetched };
+  });
+
+  /** Gets the top comments of a video that isn't saved; they're deleted after a day. */
+  router.post("/api/videos/:id/comments/fetch", async (req) => {
+    signedIn(req);
+    const id = req.params.id;
+    if (!VIDEO_ID.test(id)) throw new H.HttpError(404, "Not found.");
+    if (library.has(id)) return { ok: true };
+    try {
+      await lookup.comments(id);
+      return { ok: true };
+    } catch (err) {
+      log(`[comments] ${id}: ${err.message}`);
+      throw new H.HttpError(502, /unavailable|private|removed/i.test(err.message) ? "YouTube says this video isn’t available." : "Couldn’t get the comments from YouTube.");
+    }
+  });
+
+  /** Views and likes (saved, or looked up), and dislikes for people who turned them on. */
+  router.get("/api/videos/:id/votes", async (req) => {
+    const account = signedIn(req);
+    const id = req.params.id;
+    if (!VIDEO_ID.test(id)) throw new H.HttpError(404, "Not found.");
+    const known = library.has(id) ? lookup.savedCounts(id) : lookup.cachedInfo(id);
+    const out = { views: known?.views ?? null, likes: known?.likes ?? null, dislikes: null };
+    if (!prefs.get(account.id).dislikes) return out;
+    try {
+      const ryd = await lookup.dislikes(id);
+      if (ryd) {
+        out.dislikes = ryd.dislikes;
+        if (out.likes === null) out.likes = ryd.likes;
+        out.estimated = true;
+      }
+    } catch (err) {
+      log(`[ryd] ${id}: ${err.message}`);
+      out.dislikesUnavailable = true;
+    }
+    return out;
   });
 }
 

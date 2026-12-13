@@ -16,7 +16,7 @@ const RECENT_MS = 60 * 60 * 1000;
 const LOW_WATER = 0.9;
 const RUN_EVERY_MS = 60 * 60 * 1000;
 
-function createCleanup({ db, library, settings, log, auto = true }) {
+function createCleanup({ db, library, settings, log, auto = true, onRun = () => {} }) {
   const q = {
     cacheBytes: db.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS n, COUNT(*) AS c FROM videos WHERE storage = 'cache'"),
     keptBytes: db.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS n FROM videos WHERE storage != 'cache'"),
@@ -70,6 +70,7 @@ function createCleanup({ db, library, settings, log, auto = true }) {
         log(`[cleanup] couldn't delete ${id}: ${err.message}`);
       }
     }
+    try { onRun(now); } catch (err) { log(`[cleanup] ${err.message}`); }
     if (marked || deleted) log(`[cleanup] ${marked} marked for deletion, ${deleted} deleted`);
     lastRun = { at: now, marked, deleted };
     return lastRun;

@@ -16,6 +16,8 @@ const SB_MODES = ["skip", "ask", "show", "off"];
 const PREFS = {
   showComments: { default: true, valid: (v) => typeof v === "boolean" },
   autoplay: { default: true, valid: (v) => typeof v === "boolean" },
+  /** Dislike estimates from Return YouTube Dislike. Off unless someone turns it on: it tells that service which videos are opened. */
+  dislikes: { default: false, valid: (v) => typeof v === "boolean" },
   sponsorblock: {
     default: { sponsor: "skip", selfpromo: "skip", interaction: "skip", intro: "ask", outro: "ask", preview: "show", music_offtopic: "off", filler: "off", poi_highlight: "show" },
     valid: (v) => v && typeof v === "object" && Object.entries(v).every(([k, m]) => SB_CATEGORIES.includes(k) && SB_MODES.includes(m)),

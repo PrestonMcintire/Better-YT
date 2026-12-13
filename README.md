@@ -74,6 +74,12 @@ crontab -e
 
 With the cron job, pressing Install in the app is picked up within ten minutes; "Update overnight" installs new releases between 2 and 5 am. While the repository is private, set `BETTER_YT_UPDATE_TOKEN` (a GitHub token that can read it) for the check to work.
 
+## Videos that aren't downloaded
+
+Opening a video that isn't on the server looks up its details with yt-dlp: description, views, upload date and likes. Its top comments are fetched only when someone clicks **Load comments from YouTube**. Both are deleted after 24 hours, or as soon as the video is downloaded, since the download saves its own copy.
+
+YouTube no longer shows dislikes. Each person can turn on **Show dislikes** in Preferences to see estimates from [Return YouTube Dislike](https://returnyoutubedislike.com). It's off by default, because the server then tells that service which videos are opened (only the video ID, from the server's address). Set `RYD_URL` to use a different instance.
+
 ## Streaming with Invidious (optional)
 
 Plays videos that aren't on your server straight away, without downloading them, through your own Invidious and invidious-companion. Better-YT never contacts any other instance.

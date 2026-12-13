@@ -1,5 +1,5 @@
 /* Home, search, subscriptions, channel pages, and adding from a link. */
-import { h, icon, api, app, busy, every, onPageEnd, duration, emptyState, chips } from "./ui.js";
+import { h, icon, api, app, busy, every, onPageEnd, duration, emptyState, chips, toast } from "./ui.js";
 import { videoCard, channelChip } from "./cards.js";
 import { clipCard } from "./clips.js";
 
@@ -84,18 +84,54 @@ function hero(list) {
 }
 
 export async function homeView() {
-  const { videos } = await api("GET", "/api/library");
-  if (!videos.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video, or open a channel to subscribe.");
+  const [{ videos }, recs] = await Promise.all([
+    api("GET", "/api/library"),
+    api("GET", "/api/recommendations?limit=30&count=1").catch(() => ({ videos: [], off: true, inAll: 0 })),
+  ]);
+  let suggested = recs.videos;
+  if (!videos.length && !suggested.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video, or open a channel to subscribe.");
   const inProgress = videos.filter(unfinished).sort((a, b) => b.progress.at - a.progress.at).slice(0, 10);
   const grid = h("div", { class: "grid" });
-  let filter = "All";
-  const FILTERS = { All: () => true, Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
+  let filter = !videos.length ? "For you" : "All";
+  const FILTERS = { All: () => true, ...(recs.off ? {} : { "For you": null }), Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
   const bar = h("div");
-  const draw = () => {
+
+  // "Not interested" takes a video out of the recommendations, with an undo.
+  const notInterested = (v) => (item) => item("Not interested", "close", async () => {
+    await api("POST", `/api/recommendations/${v.id}/not-interested`, { channelId: v.channelId });
+    suggested = suggested.filter((x) => x.id !== v.id);
+    draw();
+    toast("You won’t see that one again", { label: "Undo", run: async () => {
+      await api("POST", `/api/recommendations/${v.id}/not-interested`, { undo: true });
+      suggested = [...suggested, v];
+      draw();
+    } });
+  });
+  const card = (v, reason = false) => videoCard(v, { reason, extra: v.recommended ? notInterested(v) : null });
+
+  /** Library first, with a recommendation after every third video. */
+  function mixed() {
+    const extra = suggested.filter((r) => !r.inLibrary).slice(0, recs.inAll);
+    if (!extra.length) return videos;
+    const out = [];
+    let i = 0;
+    for (const v of videos) {
+      out.push(v);
+      if (out.length % 4 === 3 && i < extra.length) out.push(extra[i++]);
+    }
+    return [...out, ...extra.slice(i)];
+  }
+
+  function draw() {
     bar.replaceChildren(chips(Object.keys(FILTERS), filter, (f) => { filter = f; draw(); }));
-    const shown = videos.filter(FILTERS[filter]);
-    grid.replaceChildren(...(shown.length ? shown.map((v) => videoCard(v)) : [h("p", { class: "muted" }, "Nothing here.")]));
-  };
+    if (filter === "For you") {
+      grid.replaceChildren(...(suggested.length ? suggested.map((v) => card(v, true))
+        : [h("p", { class: "muted" }, recs.refreshing ? "Looking for videos you might like… check back in a minute." : "Watch, like or subscribe to a few things and suggestions will show up here.")]));
+      return;
+    }
+    const shown = filter === "All" ? mixed() : videos.filter(FILTERS[filter]);
+    grid.replaceChildren(...(shown.length ? shown.map((v) => card(v)) : [h("p", { class: "muted" }, "Nothing here.")]));
+  }
   draw();
   return h("div", { class: "home" }, inProgress.length ? hero(inProgress) : null, bar, grid);
 }

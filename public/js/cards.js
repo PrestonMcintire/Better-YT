@@ -2,15 +2,19 @@
 import { h, icon, api, app, duration, menuButton, toast, dialog } from "./ui.js";
 import { playQueue } from "./playqueue.js";
 
-export function videoCard(v, { current = false, menu = true, extra = null } = {}) {
+export function videoCard(v, { current = false, menu = true, extra = null, reason = false } = {}) {
   const p = v.progress && !v.progress.completed && v.progress.duration ? Math.min(100, (v.progress.position / v.progress.duration) * 100) : null;
   const fill = p != null ? h("span", { class: "watched" }) : null;
   if (fill) fill.style.width = `${p}%`;
   const thumb = h("span", { class: "thumb" }, v.thumb ? h("img", { src: v.thumb, alt: "", loading: "lazy" }) : null,
     v.duration ? h("span", { class: "time" }, duration(v.duration)) : null, fill);
-  const meta = [v.channel, v.inLibrary === false ? (v.queue === "downloading" ? "Downloading" : v.queue === "waiting" ? "Queued" : "Not downloaded") : null, v.progress?.completed ? "Watched" : null].filter(Boolean).join(" · ");
-  const link = h("a", { class: "card-link", href: `/watch/${v.id}`, "aria-current": current ? "true" : null }, thumb,
-    h("span", { class: "card-title" }, v.title), h("span", { class: "mono" }, meta));
+  const status = v.recommended ? null : v.inLibrary === false ? (v.queue === "downloading" ? "Downloading" : v.queue === "waiting" ? "Queued" : "Not downloaded") : null;
+  const meta = [v.channel, status, v.progress?.completed ? "Watched" : null].filter(Boolean).join(" · ");
+  // Recommended videos that aren't on the server get a small grey tag; downloaded ones none.
+  const tag = v.recommended && v.inLibrary === false ? h("span", { class: "rec-tag" }, "Recommended") : null;
+  const link = h("a", { class: "card-link", href: `/watch/${v.id}`, "aria-current": current ? "true" : null, title: v.reason || null }, thumb,
+    h("span", { class: "card-title" }, v.title), h("span", { class: "mono" }, meta, tag),
+    reason && v.reason ? h("span", { class: "rec-reason" }, v.reason) : null);
   return h("div", { class: `card-v${current ? " current" : ""}` }, link, menu ? videoMenu(v, extra) : null);
 }
 

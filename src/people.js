@@ -18,6 +18,10 @@ const PREFS = {
   autoplay: { default: true, valid: (v) => typeof v === "boolean" },
   /** Dislike estimates from Return YouTube Dislike. Off unless someone turns it on: it tells that service which videos are opened. */
   dislikes: { default: false, valid: (v) => typeof v === "boolean" },
+  /** Recommended videos on Home, worked out on this server. */
+  recommendations: { default: true, valid: (v) => typeof v === "boolean" },
+  /** How many recommendations are mixed into Home's "All". */
+  recsInAll: { default: "some", valid: (v) => ["none", "few", "some", "many"].includes(v) },
   sponsorblock: {
     default: { sponsor: "skip", selfpromo: "skip", interaction: "skip", intro: "ask", outro: "ask", preview: "show", music_offtopic: "off", filler: "off", poi_highlight: "show" },
     valid: (v) => v && typeof v === "object" && Object.entries(v).every(([k, m]) => SB_CATEGORIES.includes(k) && SB_MODES.includes(m)),

@@ -74,6 +74,12 @@ crontab -e
 
 With the cron job, pressing Install in the app is picked up within ten minutes; "Update overnight" installs new releases between 2 and 5 am. While the repository is private, set `BETTER_YT_UPDATE_TOKEN` (a GitHub token that can read it) for the check to work.
 
+## Recommendations
+
+Home suggests videos for each person, worked out on the server with no AI and no YouTube account. Candidates are unwatched videos on the server, recent uploads of channels the server knows, recent uploads of the channels you watch most, and a few YouTube searches built from the words in what you watch and like (refreshed in the background every 4 hours). Each gets one score from channels you finish videos from (fading over a month), subscriptions, likes, matching title words and newness, minus videos shown several times but never opened, "Not interested" and channels you give up on early. At most two per channel and four per topic, one slot for a channel you don't know, and a slightly shuffled tail keep it varied.
+
+**For you** on Home shows them all, with the reason under each; **All** mixes a few in (Preferences: none, 4, 8 or 16). Recommended videos that aren't on the server carry a grey "Recommended" tag. Each video's ⋯ menu has **Not interested**. Only those search words and channel IDs go to YouTube; watch history never leaves the server. Turn it off in Preferences.
+
 ## Clips
 
 Press **Clip** under any video on the server to cut a piece of it: set the start and end with the I and O keys (or drag the handles), preview it on a loop, give it a name and save. Clips are cut exactly by re-encoding with ffmpeg in the background, then filed as their own files under the channel's `Season 00` folder (`Channel - S00E0001 - Title [clip-xxxxxxxx].mp4`, with an .nfo, an .info.json naming the source video and times, and a thumbnail), so Jellyfin and Plex list them as specials. They're never removed by cache cleanup, and stay if the source video is deleted. Admins set the longest allowed clip in Server settings → Library (1½ minutes by default, up to 10).

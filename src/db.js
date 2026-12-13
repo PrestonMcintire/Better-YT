@@ -231,6 +231,22 @@ const MIGRATIONS = [
       CREATE INDEX clips_status ON clips (status);
     `,
   },
+  {
+    id: 9,
+    name: "recommendation feedback",
+    sql: `
+      CREATE TABLE rec_seen (
+        account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        video_id    TEXT NOT NULL,
+        channel_id  TEXT,
+        shown       INTEGER NOT NULL DEFAULT 0,
+        last_shown  INTEGER,
+        opened      INTEGER NOT NULL DEFAULT 0,
+        hidden      INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (account_id, video_id)
+      );
+    `,
+  },
 ];
 
 function open(file) {

@@ -25,7 +25,7 @@ function createCache(db) {
   };
 }
 
-function registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched = () => {} }) {
+function registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched = () => {}, onOpened = () => {} }) {
   const cache = createCache(db);
   const q = {
     list: db.prepare(`SELECT v.id, v.title, v.duration, v.upload_date, v.added_at, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel,
@@ -86,6 +86,7 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
   router.get("/api/watch/:id", (req) => {
     const a = signedIn(req);
     const id = idParam(req);
+    onOpened(a.id, id);
     const saved = library.get(id);
     const progress = q.progress.get(a.id, id) || null;
     if (saved) {

@@ -24,6 +24,7 @@ const { registerUpdates } = require("./updates");
 const { createCleanup, registerCleanup } = require("./cleanup");
 const { createLookup } = require("./lookup");
 const { createClips, registerClips } = require("./clips");
+const { createRecommender, registerRecommendations } = require("./recommend");
 const { createYtdlpInstaller, registerYtdlp } = require("./ytdlp-install");
 const { createInvidious, registerInvidious } = require("./invidious");
 
@@ -41,6 +42,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   let cleanup = null;
   const downloads = createDownloads({ db, config, library, log, sleep, onFiled: () => cleanup?.run() });
   const lookup = createLookup({ db, config, cache: createCache(db), library, log });
+  const recommender = createRecommender({ db, config, cache: createCache(db), library, log });
   cleanup = createCleanup({ db, library, settings, log, auto: autoCheck, onRun: (now) => lookup.purge(now) });
   const channels = createChannels({ db, config, library, downloads, log, autoCheck, pauseMs: autoCheck ? 3000 : 0 });
 
@@ -259,7 +261,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     return req.method === "HEAD" ? res.end() : fs.createReadStream(file).pipe(res);
   }
 
-  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched: (id) => cleanup.touched(id) });
+  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched: (id) => cleanup.touched(id), onOpened: (accountId, id) => recommender.opened(accountId, id) });
   registerCleanup({ router, cleanup, admin });
   const installer = createYtdlpInstaller({ config, settings, log, autoCheck });
   registerYtdlp({ router, config, settings, installer, admin });
@@ -275,6 +277,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
   registerExtras({ router, db, config, library, lookup, signedIn, cache: createCache(db), log });
   const clips = createClips({ db, config, library, settings, log });
+  registerRecommendations({ router, recommender, signedIn });
   registerClips({ router, clips, settings, signedIn, canDownload });
 
   const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
@@ -345,6 +348,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   handle.cleanup = cleanup;
   handle.lookup = lookup;
   handle.clips = clips;
+  handle.recommender = recommender;
   handle.installer = installer;
   return handle;
 }

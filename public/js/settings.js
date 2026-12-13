@@ -50,6 +50,9 @@ export async function preferencesView() {
     return h("div", { class: "row" }, h("span", { class: "row-text sb-name" }, dot, info.name), sel);
   });
 
+  const recsAmount = h("select", { class: "btn", "aria-label": "How many recommendations in All" },
+    [["none", "None"], ["few", "A few (4)"], ["some", "Some (8)"], ["many", "Many (16)"]].map(([v, l]) => h("option", { value: v, selected: p.recsInAll === v }, l)));
+  recsAmount.addEventListener("change", () => savePrefs({ recsInAll: recsAmount.value }));
   const keys = [["Space or K", "Play or pause"], ["J / L", "Back or forward 10 seconds"], ["← / →", "Back or forward 5 seconds"], ["M", "Mute"], ["F", "Full screen"], ["0–9", "Jump to 0–90%"], ["Shift+N / Shift+P", "Next or previous in the queue"], ["Enter", "Skip the segment you’re asked about"], ["Backspace", "Undo the last skip"], ["H", "Jump to the highlight"]];
 
   return h("div", { class: "settings-page" },
@@ -60,6 +63,9 @@ export async function preferencesView() {
       row("Autoplay", "Play the next video when one ends.", toggleButton(p.autoplay, "Autoplay", (v) => savePrefs({ autoplay: v }))),
       row("Show comments", "Saved comments, or the top comments from YouTube for videos that aren’t downloaded.", toggleButton(p.showComments, "Show comments", (v) => savePrefs({ showComments: v }))),
       row("Show dislikes", "Estimates from Return YouTube Dislike, since YouTube hides the real number. Your server asks that service about each video you open.", toggleButton(p.dislikes, "Show dislikes", (v) => savePrefs({ dislikes: v })))),
+    section("Recommendations",
+      row("Recommend videos", "Suggestions on Home, worked out on this server from what you watch, like and subscribe to. A few search words go to YouTube to find new videos; nothing else does.", toggleButton(p.recommendations, "Recommend videos", (v) => savePrefs({ recommendations: v }))),
+      row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount)),
     section("SponsorBlock", h("p", { class: "muted" }, "Segments come from the SponsorBlock community. Choose what happens to each kind."), sbRows),
     await signInSection(),
     myDataSection(),

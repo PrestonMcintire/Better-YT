@@ -97,7 +97,8 @@ export async function homeView() {
   const inProgress = videos.filter(unfinished).sort((a, b) => b.progress.at - a.progress.at).slice(0, 10);
   const grid = h("div", { class: "grid" });
   let filter = !videos.length ? "For you" : "All";
-  const FILTERS = { All: () => true, ...(recs.off ? {} : { "For you": null }), Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
+  // Finished videos only show under Watched, so All is what's left to see.
+  const FILTERS = { All: (v) => !v.progress?.completed, ...(recs.off ? {} : { "For you": null }), Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
   const bar = h("div");
 
   // "Not interested" takes a video out of the recommendations, with an undo.
@@ -142,10 +143,10 @@ export async function homeView() {
   /** Library first, with a recommendation after every third video. */
   function mixed() {
     const extra = suggested.filter((r) => !r.inLibrary).slice(0, recs.inAll);
-    if (!extra.length) return videos;
+    if (!extra.length) return videos.filter(FILTERS.All);
     const out = [];
     let i = 0;
-    for (const v of videos) {
+    for (const v of videos.filter(FILTERS.All)) {
       out.push(v);
       if (out.length % 4 === 3 && i < extra.length) out.push(extra[i++]);
     }
@@ -202,7 +203,7 @@ export async function homeView() {
       return;
     }
     const shown = filter === "All" ? mixed() : videos.filter(FILTERS[filter]);
-    grid.replaceChildren(...(shown.length ? shown.map((v) => card(v)) : [h("p", { class: "muted" }, "Nothing here.")]));
+    grid.replaceChildren(...(shown.length ? shown.map((v) => card(v)) : [h("p", { class: "muted" }, filter === "All" && videos.length ? "You’ve watched everything here. Finished videos are under Watched." : "Nothing here.")]));
   }
   draw();
   return h("div", { class: "home" }, inProgress.length ? hero(inProgress) : null, bar, grid);

@@ -12,6 +12,33 @@ async function savePrefs(changes) {
   app.prefs = preferences;
 }
 
+/** Preferences → Recommendations: on/off, where suggestions come from, how many in All. */
+async function recommendationsSection(p, recsAmount) {
+  const server = await api("GET", "/api/recommendations/settings").catch(() => ({ enabled: true, topics: true }));
+  if (!server.enabled) return section("Recommendations", h("p", { class: "muted" }, "An admin has turned recommendations off on this server."));
+  const sources = { ...p.recsSources };
+  const source = (key, label, hint, locked = false) => {
+    const toggle = toggleButton(locked ? false : sources[key], label, async (on) => {
+      sources[key] = on;
+      await savePrefs({ recsSources: { ...sources } });
+    });
+    if (locked) toggle.disabled = true;
+    return row(label, locked ? "An admin has turned topic searches off on this server." : hint, toggle);
+  };
+  const details = h("div", { class: "sub-rows" },
+    h("p", { class: "muted small-heading" }, "Suggest videos from"),
+    source("subscribed", "Channels I subscribe to", "New uploads from your subscriptions."),
+    source("watched", "Channels I watch", "More from channels you finish videos from, even ones you don’t subscribe to."),
+    source("topics", "Topics I watch", "YouTube searches built from words in what you watch and like. This finds channels you haven’t seen, and is the only source that sends anything (those words) to YouTube.", !server.topics),
+    source("server", "Videos on this server", "Unwatched videos already downloaded here, and channels other people on this server follow."),
+    row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount));
+  details.hidden = !p.recommendations;
+  return section("Recommendations",
+    row("Recommend videos", "Suggestions on Home, worked out on this server from what you watch, like and subscribe to. Turn this off to hide them completely.",
+      toggleButton(p.recommendations, "Recommend videos", async (on) => { await savePrefs({ recommendations: on }); details.hidden = !on; })),
+    details);
+}
+
 export async function preferencesView() {
   const p = app.prefs;
   const said = new URLSearchParams(location.search).get("sso");
@@ -63,9 +90,7 @@ export async function preferencesView() {
       row("Autoplay", "Play the next video when one ends.", toggleButton(p.autoplay, "Autoplay", (v) => savePrefs({ autoplay: v }))),
       row("Show comments", "Saved comments, or the top comments from YouTube for videos that aren’t downloaded.", toggleButton(p.showComments, "Show comments", (v) => savePrefs({ showComments: v }))),
       row("Show dislikes", "Estimates from Return YouTube Dislike, since YouTube hides the real number. Your server asks that service about each video you open.", toggleButton(p.dislikes, "Show dislikes", (v) => savePrefs({ dislikes: v })))),
-    section("Recommendations",
-      row("Recommend videos", "Suggestions on Home, worked out on this server from what you watch, like and subscribe to. A few search words go to YouTube to find new videos; nothing else does.", toggleButton(p.recommendations, "Recommend videos", (v) => savePrefs({ recommendations: v }))),
-      row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount)),
+    await recommendationsSection(p, recsAmount),
     section("SponsorBlock", h("p", { class: "muted" }, "Segments come from the SponsorBlock community. Choose what happens to each kind."), sbRows),
     await signInSection(),
     myDataSection(),
@@ -104,6 +129,8 @@ const PANELS = {
       row("In the library", null, h("span", { class: "mono" }, `${s.system.videos} videos · ${s.system.channels} channels · ${gb(s.system.libraryBytes)}`)),
       row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))),
       row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos and anything in someone’s Watch later, Liked or playlists never are.", limit),
+      row("Recommendations", "Suggestions on Home for everyone. Off hides them on every account and stops all background YouTube searches for them.", toggleButton(s.recsEnabled, "Recommendations", (on) => put({ recsEnabled: on }))),
+      row("Topic searches", "Lets recommendations search YouTube with words from what people watch, to find new channels. Off keeps recommendations but sends no search words to YouTube.", toggleButton(s.recsTopics, "Topic searches", (on) => put({ recsTopics: on }))),
       row("Longest clip", "How long a clip anyone can make may be. Clips are saved as their own files and never cleaned up.", clipMax)),
       await cleanupSection()];
   },

@@ -15,6 +15,8 @@
  *               every visit
  *
  * Nothing about what you watch leaves the server except those search words.
+ * Each person chooses the sources (subscriptions, channels watched, topics,
+ * this server); admins can turn recommendations or topic searches off for all.
  */
 const ytdlp = require("./ytdlp");
 const { createPreferences } = require("./people");
@@ -40,7 +42,7 @@ function words(title) {
 }
 const saturate = (v, half) => (v > 0 ? v / (v + half) : 0);
 
-function createRecommender({ db, config, cache, library, log }) {
+function createRecommender({ db, config, cache, library, settings, log }) {
   const prefs = createPreferences(db);
   const q = {
     watched: db.prepare(`SELECT p.video_id, p.position, p.duration, p.completed, p.updated_at,
@@ -117,19 +119,19 @@ function createRecommender({ db, config, cache, library, log }) {
 
   /** YouTube searches from your strongest words, in the background. */
   const searching = new Set();
-  function discover(accountId, s) {
+  function discover(accountId, s, allow) {
     const key = `recs:found:${accountId}`;
     if (searching.has(accountId) || cache.get(key, DISCOVER_EVERY_MS)) return false;
     const top = [...s.terms].sort((a, b) => b[1] - a[1]).map(([t]) => t).slice(0, 6);
-    const queries = [top.length >= 2 ? `${top[0]} ${top[1]}` : null, top.length >= 4 ? `${top[2]} ${top[3]}` : null].filter(Boolean);
+    const queries = !allow.topics ? [] : [top.length >= 2 ? `${top[0]} ${top[1]}` : null, top.length >= 4 ? `${top[2]} ${top[3]}` : null].filter(Boolean);
     // Not much history yet: search for things like the last videos you finished.
-    for (const title of s.recent) {
+    for (const title of allow.topics ? s.recent : []) {
       if (queries.length >= 3) break;
       const q = words(title).slice(0, 4).join(" ");
       if (q && !queries.includes(q)) queries.push(q);
     }
     // Recent uploads from the channels you watch most, when the server has no list of them yet.
-    const channels = [...s.affinity].filter(([id, v]) => v > 0.3 && !s.subs.has(id) && !q.hasListing.get(id))
+    const channels = !allow.watched ? [] : [...s.affinity].filter(([id, v]) => v > 0.3 && !s.subs.has(id) && !q.hasListing.get(id))
       .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([id]) => id);
     if (!queries.length && !channels.length) return false;
     searching.add(accountId);
@@ -192,10 +194,27 @@ function createRecommender({ db, config, cache, library, log }) {
   }
 
   /** The ranked list for one person. */
+  /** What this person (and the server) allow suggestions to come from. */
+  function sources(accountId) {
+    const p = prefs.get(accountId).recsSources;
+    return { ...p, topics: p.topics && settings.get("recsTopics", true) };
+  }
+
+  /** A candidate may be shown if any of the places it comes from is allowed. */
+  function allowed(c, s, allow) {
+    if (allow.server && (c.inLibrary || !c.found)) return true;
+    if (allow.subscribed && s.subs.has(c.channelId)) return true;
+    if (allow.watched && ((s.affinity.get(c.channelId) || 0) > 0 || s.likes.has(c.channelId) || (c.found && !c.query))) return true;
+    if (allow.topics && c.found && c.query) return true;
+    return false;
+  }
+
   function recommend(accountId, { limit = 24, now = Date.now() } = {}) {
     const s = signals(accountId, now);
-    const refreshing = discover(accountId, s);
+    const allow = sources(accountId);
+    const refreshing = discover(accountId, s, allow);
     const pool = candidates(accountId)
+      .filter((c) => allowed(c, s, allow))
       .filter((c) => !s.seen.has(c.id))
       .filter((c) => { const f = s.feedback.get(c.id); return !(f && (f.hidden || (!f.opened && f.shown >= 6))); })
       .map((c) => score(c, s, now))
@@ -247,16 +266,19 @@ function createRecommender({ db, config, cache, library, log }) {
     undo: (accountId, id) => q.unhide.run(accountId, id),
     amountInAll: (accountId) => {
       const p = prefs.get(accountId);
-      return p.recommendations ? AMOUNTS[p.recsInAll] ?? AMOUNTS.some : 0;
+      return p.recommendations && settings.get("recsEnabled", true) ? AMOUNTS[p.recsInAll] ?? AMOUNTS.some : 0;
     },
-    enabled: (accountId) => prefs.get(accountId).recommendations,
+    enabled: (accountId) => settings.get("recsEnabled", true) && prefs.get(accountId).recommendations,
+    serverSettings: () => ({ enabled: settings.get("recsEnabled", true), topics: settings.get("recsTopics", true) }),
   };
 }
 
 function registerRecommendations({ router, recommender, signedIn }) {
+  /** What the server allows, so Preferences can say so. */
+  router.get("/api/recommendations/settings", (req) => (signedIn(req), recommender.serverSettings()));
   router.get("/api/recommendations", (req) => {
     const a = signedIn(req);
-    if (!recommender.enabled(a.id)) return { videos: [], off: true, inAll: 0 };
+    if (!recommender.enabled(a.id)) return { videos: [], off: true, inAll: 0, byAdmin: !recommender.serverSettings().enabled };
     const url = new URL(req.url, "http://local");
     const limit = Math.max(1, Math.min(60, Number(url.searchParams.get("limit")) || 24));
     const r = recommender.recommend(a.id, { limit });

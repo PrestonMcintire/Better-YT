@@ -78,7 +78,9 @@ With the cron job, pressing Install in the app is picked up within ten minutes; 
 
 Home suggests videos for each person, worked out on the server with no AI and no YouTube account. Candidates are unwatched videos on the server, recent uploads of channels the server knows, recent uploads of the channels you watch most, and a few YouTube searches built from the words in what you watch and like (refreshed in the background every 4 hours). Each gets one score from channels you finish videos from (fading over a month), subscriptions, likes, matching title words and newness, minus videos shown several times but never opened, "Not interested" and channels you give up on early. At most two per channel and four per topic, one slot for a channel you don't know, and a slightly shuffled tail keep it varied.
 
-**For you** on Home shows them all, with the reason under each; **All** mixes a few in (Preferences: none, 4, 8 or 16). Recommended videos that aren't on the server carry a grey "Recommended" tag. Each video's ⋯ menu has **Not interested**. Only those search words and channel IDs go to YouTube; watch history never leaves the server. Turn it off in Preferences.
+**For you** on Home shows them all, with the reason under each; **All** mixes a few in (Preferences: none, 4, 8 or 16). Recommended videos that aren't on the server carry a grey "Recommended" tag. Each video's ⋯ menu has **Not interested**. Only those search words and channel IDs go to YouTube; watch history never leaves the server.
+
+In Preferences, each person can turn recommendations off completely, or choose where they come from: channels they subscribe to, channels they watch, topics they watch (the YouTube searches) and videos on this server. Admins can turn recommendations off for everyone, or keep them but stop topic searches, in Server settings → Library.
 
 ## Clips
 

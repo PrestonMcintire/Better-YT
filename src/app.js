@@ -42,7 +42,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   let cleanup = null;
   const downloads = createDownloads({ db, config, library, log, sleep, onFiled: () => cleanup?.run() });
   const lookup = createLookup({ db, config, cache: createCache(db), library, log });
-  const recommender = createRecommender({ db, config, cache: createCache(db), library, log });
+  const recommender = createRecommender({ db, config, cache: createCache(db), library, settings, log });
   cleanup = createCleanup({ db, library, settings, log, auto: autoCheck, onRun: (now) => lookup.purge(now) });
   const channels = createChannels({ db, config, library, downloads, log, autoCheck, pauseMs: autoCheck ? 3000 : 0 });
 

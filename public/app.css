@@ -443,3 +443,7 @@ kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px 
 /* ---- recommendations ---- */
 .rec-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; background: var(--raised); border: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 17px; vertical-align: 1px; }
 .rec-reason { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.sub-rows { display: flex; flex-direction: column; gap: inherit; }
+.sub-rows[hidden] { display: none; }
+.small-heading { margin: 4px 0 -4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.switch:disabled { opacity: .4; cursor: not-allowed; }

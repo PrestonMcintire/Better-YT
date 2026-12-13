@@ -67,8 +67,29 @@ test("recommendations come from this server's signals, and learn from feedback",
   await s.call("GET", "/api/recommendations?count=1");
   assert.ok(s.database.prepare("SELECT shown FROM rec_seen WHERE video_id = 'searchRes01'").get().shown >= 1);
 
-  // Turned off in Preferences.
+  // Sources: each one off removes that kind of video.
+  const setSources = (v) => s.call("PUT", "/api/preferences", { recsSources: v });
+  await setSources({ topics: false });
+  assert.ok(!(await ids()).includes("searchRes01"), "topic search results go");
+  assert.ok((await ids()).includes("aaaaaaaaaa1"), "subscriptions stay");
+  await setSources({ topics: false, subscribed: false, server: false });
+  assert.ok((await ids()).includes("aaaaaaaaaa1"), "still allowed: a channel you watch");
+  await setSources({ topics: false, subscribed: false, server: false, watched: false });
+  assert.deepEqual(await ids(), []);
+  assert.equal((await setSources({ everything: true })).status, 400);
+  await setSources({ subscribed: true, watched: true, topics: true, server: true });
+
+  // An admin can stop topic searches for everyone.
+  assert.equal((await s.call("PUT", "/api/settings", { recsTopics: false })).body.settings.recsTopics, false);
+  assert.ok(!(await ids()).includes("searchRes01"));
+  assert.deepEqual((await s.call("GET", "/api/recommendations/settings")).body, { enabled: true, topics: false });
+  await s.call("PUT", "/api/settings", { recsTopics: true });
+
+  // Turned off in Preferences, or for everyone by an admin.
   await s.call("PUT", "/api/preferences", { recommendations: false });
-  assert.deepEqual(await recs(), { videos: [], off: true, inAll: 0 });
+  assert.deepEqual(await recs(), { videos: [], off: true, inAll: 0, byAdmin: false });
+  await s.call("PUT", "/api/preferences", { recommendations: true });
+  await s.call("PUT", "/api/settings", { recsEnabled: false });
+  assert.deepEqual(await recs(), { videos: [], off: true, inAll: 0, byAdmin: true });
   assert.equal((await s.call("PUT", "/api/preferences", { recsInAll: "lots" })).status, 400);
 });

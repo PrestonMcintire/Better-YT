@@ -13,6 +13,8 @@ const SB_CATEGORIES = ["sponsor", "selfpromo", "interaction", "intro", "outro", 
 const SB_MODES = ["skip", "ask", "show", "off"];
 
 /** Every preference, its default, and what counts as a valid value. */
+const REC_SOURCES = ["subscribed", "watched", "topics", "server"];
+
 const PREFS = {
   showComments: { default: true, valid: (v) => typeof v === "boolean" },
   autoplay: { default: true, valid: (v) => typeof v === "boolean" },
@@ -22,6 +24,11 @@ const PREFS = {
   recommendations: { default: true, valid: (v) => typeof v === "boolean" },
   /** How many recommendations are mixed into Home's "All". */
   recsInAll: { default: "some", valid: (v) => ["none", "few", "some", "many"].includes(v) },
+  /** Where suggestions may come from. */
+  recsSources: {
+    default: { subscribed: true, watched: true, topics: true, server: true },
+    valid: (v) => v && typeof v === "object" && !Array.isArray(v) && Object.entries(v).every(([k, on]) => REC_SOURCES.includes(k) && typeof on === "boolean"),
+  },
   sponsorblock: {
     default: { sponsor: "skip", selfpromo: "skip", interaction: "skip", intro: "ask", outro: "ask", preview: "show", music_offtopic: "off", filler: "off", poi_highlight: "show" },
     valid: (v) => v && typeof v === "object" && Object.entries(v).every(([k, m]) => SB_CATEGORIES.includes(k) && SB_MODES.includes(m)),
@@ -43,7 +50,7 @@ function createPreferences(db) {
       for (const r of all.all(accountId)) {
         if (!PREFS[r.key]) continue;
         const v = JSON.parse(r.value);
-        out[r.key] = r.key === "sponsorblock" ? { ...out.sponsorblock, ...v } : v;
+        out[r.key] = r.key === "sponsorblock" || r.key === "recsSources" ? { ...out[r.key], ...v } : v;
       }
       return out;
     },
@@ -150,6 +157,8 @@ function registerPeople({ router, db, config, settings, accounts, library, downl
       downloadComments: settings.get("downloadComments", true),
       cacheLimitGb: settings.get("cacheLimitGb", 50),
       proxy: settings.get("proxy", ""),
+      recsEnabled: settings.get("recsEnabled", true),
+      recsTopics: settings.get("recsTopics", true),
       queue: { delaySeconds: downloads.state().delaySeconds, jitterSeconds: downloads.state().jitterSeconds },
       system: { version: config.version, ytdlp: ytdlpVersion, mediaDir: config.mediaDir, dataDir: config.dataDir, freeBytes: free, videos: c.videos, channels: c.channels, libraryBytes: c.bytes, commentFiles: commentFiles().length },
     };
@@ -183,6 +192,8 @@ function registerPeople({ router, db, config, settings, accounts, library, downl
       changes.quality = b.quality;
     }
     if (b.downloadComments !== undefined) changes.downloadComments = b.downloadComments === true;
+    if (b.recsEnabled !== undefined) changes.recsEnabled = b.recsEnabled === true;
+    if (b.recsTopics !== undefined) changes.recsTopics = b.recsTopics === true;
     if (b.cacheLimitGb !== undefined) {
       if (b.cacheLimitGb !== null && !(Number.isInteger(b.cacheLimitGb) && b.cacheLimitGb >= 1 && b.cacheLimitGb <= 100000)) throw new H.HttpError(400, "Enter a size in GB, or no limit.");
       changes.cacheLimitGb = b.cacheLimitGb;
@@ -263,4 +274,4 @@ function registerPeople({ router, db, config, settings, accounts, library, downl
   return { prefs };
 }
 
-module.exports = { registerPeople, createPreferences, PREFS, SB_CATEGORIES };
+module.exports = { registerPeople, createPreferences, PREFS, SB_CATEGORIES, REC_SOURCES };

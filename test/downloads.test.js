@@ -1,54 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const http = require("node:http");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const { load } = require("../src/config");
-const db = require("../src/db");
-const { createApp } = require("../src/app");
 const { parseLink } = require("../src/lib/links");
 const ytdlp = require("../src/ytdlp");
 
-const FAKE = path.join(__dirname, "fake-yt-dlp.js");
-fs.chmodSync(FAKE, 0o755);
-
-async function start() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "byt-dl-"));
-  const config = load({ BETTER_YT_DATA_DIR: path.join(dir, "data"), BETTER_YT_MEDIA_DIR: path.join(dir, "media"), BETTER_YT_OFFLINE: "1", YTDLP_PATH: FAKE });
-  const database = db.open(config.dbFile);
-  const lines = [];
-  const app = createApp({ config, db: database, log: (l) => lines.push(l), sleep: () => Promise.resolve() });
-  const server = http.createServer(app);
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  let cookie = "";
-  async function call(method, url, body, headers = {}) {
-    const res = await fetch(base + url, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(cookie ? { cookie } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
-    const set = res.headers.get("set-cookie");
-    if (set) cookie = set.split(";")[0];
-    const type = res.headers.get("content-type") || "";
-    return { status: res.status, headers: res.headers, body: type.includes("json") ? await res.json() : await res.text() };
-  }
-  const code = /setup code: (\S+)/.exec(lines.join("\n"))[1];
-  await call("POST", "/api/setup/complete", { code, admin: { name: "Admin", email: "admin@example.test", password: "a-test-password" }, settings: { comments: true } });
-  async function until(check, ms = 5000) {
-    const end = Date.now() + ms;
-    for (;;) {
-      const s = (await call("GET", "/api/downloads")).body;
-      if (check(s)) return s;
-      if (Date.now() > end) throw new Error("timed out: " + JSON.stringify(s));
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-  const stop = async () => {
-    await app.close();
-    await new Promise((r) => server.close(r));
-    database.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  };
-  return { call, until, stop, config, database, lines };
-}
+const { start } = require("./helpers");
 
 const files = (root) => fs.readdirSync(root, { recursive: true }).map(String).sort();
 
@@ -144,6 +101,16 @@ test("failures are readable, and can be retried", async (t) => {
   await s.call("POST", `/api/downloads/${failed.history[0].id}/retry`, {});
   const done = await s.until((x) => x.history[0]?.status === "done");
   assert.equal(done.history.length, 1);
+});
+
+test("a refused stream is retried once with another player client", async (t) => {
+  const s = await start();
+  t.after(() => { delete process.env.FAKE_YTDLP_MODE; return s.stop(); });
+  process.env.FAKE_YTDLP_MODE = "403-once";
+  await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab006" }] });
+  const done = await s.until((x) => x.history.length === 1);
+  assert.equal(done.history[0].status, "done", JSON.stringify(done.history[0]));
+  assert.ok(s.lines.some((l) => /another player client/.test(l)));
 });
 
 test("stopping the queue puts the current download back in line", async (t) => {

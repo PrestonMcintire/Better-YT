@@ -231,8 +231,8 @@
     "/": { title: "Home", view: homeView },
     "/add": { title: "Add from YouTube", view: addView },
     "/queue": { title: "Queue", view: queueView },
-    "/search": { title: "Search", view: () => emptyState("Search is coming", "Searching your library and YouTube arrives in the next part of the build. You can already paste a YouTube link into the search box.") },
-    "/subscriptions": placeholder("Subscriptions", "No subscriptions yet", "Channels you subscribe to will appear here."),
+    "/search": { title: "Search", view: searchView },
+    "/subscriptions": { title: "Subscriptions", view: subscriptionsView },
     "/watch-later": placeholder("Watch later", "Nothing saved for later", "Videos here are never deleted by cleanup."),
     "/liked": placeholder("Liked", "No liked videos yet", "Videos you like will appear here."),
     "/playlists": placeholder("Playlists", "No playlists yet", "Your playlists will appear here."),
@@ -257,25 +257,267 @@
     return (h_ ? `${h_}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(s_).padStart(2, "0")}`;
   }
 
-  function videoCard(v) {
-    const thumb = h("span", { class: "thumb" }, v.thumb ? h("img", { src: v.thumb, alt: "", loading: "lazy" }) : null, v.duration ? h("span", { class: "time" }, duration(v.duration)) : null);
-    return h("a", { class: "card-v", href: `/watch/${v.id}` }, thumb, h("span", { class: "card-title" }, v.title), h("span", { class: "mono" }, v.channel));
+  function videoCard(v, { current = false } = {}) {
+    const p = v.progress && !v.progress.completed && v.progress.duration ? Math.min(100, (v.progress.position / v.progress.duration) * 100) : null;
+    const fill = p != null ? h("span", { class: "watched", "data-pct": p }) : null;
+    const thumb = h("span", { class: "thumb" }, v.thumb ? h("img", { src: v.thumb, alt: "", loading: "lazy" }) : null,
+      v.duration ? h("span", { class: "time" }, duration(v.duration)) : null, fill);
+    if (fill) fill.style.width = `${p}%`;
+    const meta = [v.channel, v.inLibrary === false ? "Not downloaded" : null, v.progress?.completed ? "Watched" : null].filter(Boolean).join(" · ");
+    return h("a", { class: `card-v${current ? " current" : ""}`, href: `/watch/${v.id}`, "aria-current": current ? "true" : null }, thumb, h("span", { class: "card-title" }, v.title), h("span", { class: "mono" }, meta));
+  }
+
+  const unfinished = (v) => v.progress && !v.progress.completed;
+  const chips = (options, value, onPick) => h("div", { class: "chips", role: "group" },
+    options.map((o) => h("button", { class: `chip${o === value ? " on" : ""}`, "aria-pressed": String(o === value), onClick: () => onPick(o) }, o)));
+
+  /** The banner: the 10 most recently watched unfinished videos. Hover plays a silent overview. */
+  function hero(list) {
+    let i = 0;
+    let overview = null;
+    const bg = h("img", { class: "hero-bg", alt: "" });
+    const title = h("h2", { class: "hero-title" });
+    const left = h("span", { class: "mono" });
+    const bar = h("span", { class: "fill" });
+    const resume = h("a", { class: "btn primary" });
+    const count = h("span", { class: "mono" });
+    const row = h("div", { class: "row-scroll" });
+    const section = h("section", { class: "hero", "aria-label": "Continue watching" },
+      bg, h("div", { class: "hero-shade" }),
+      h("div", { class: "hero-body" }, title, h("div", { class: "hero-progress" }, h("span", { class: "bar" }, bar), left),
+        h("div", { class: "toolbar" }, resume, h("span", { class: "spacer" }),
+          list.length > 1 ? [h("button", { class: "icon-btn round", "aria-label": "Previous", onClick: () => show(i - 1) }, "‹"), count,
+            h("button", { class: "icon-btn round", "aria-label": "Next", onClick: () => show(i + 1) }, "›")] : null)));
+
+    function stopOverview() {
+      if (!overview) return;
+      clearInterval(overview.timer);
+      clearTimeout(overview.wait);
+      overview.video?.remove();
+      overview = null;
+    }
+    function startOverview() {
+      stopOverview();
+      const v = list[i];
+      overview = { wait: setTimeout(() => {
+        const video = h("video", { class: "hero-bg hero-video", muted: true, playsinline: true, preload: "auto", src: `/media/video/${v.id}`, "aria-hidden": "true" });
+        video.muted = true;
+        let part = 0;
+        const jump = () => {
+          if (!video.duration) return;
+          video.currentTime = video.duration * (0.1 + 0.2 * (part++ % 5));
+          video.play().catch(() => {});
+        };
+        video.addEventListener("loadedmetadata", jump, { once: true });
+        bg.after(video);
+        overview.video = video;
+        overview.timer = setInterval(jump, 3000);
+      }, 500) };
+    }
+    function show(n) {
+      stopOverview();
+      i = (n + list.length) % list.length;
+      const v = list[i];
+      bg.src = v.thumb || "";
+      title.textContent = v.title;
+      const leftSec = Math.max(0, (v.progress.duration || v.duration || 0) - v.progress.position);
+      left.textContent = `${duration(Math.round(leftSec))} left`;
+      bar.style.width = `${Math.min(100, (v.progress.position / (v.progress.duration || v.duration || 1)) * 100)}%`;
+      resume.textContent = `Resume ${duration(Math.round(v.progress.position))}`;
+      resume.href = `/watch/${v.id}`;
+      count.textContent = `${i + 1} / ${list.length}`;
+      row.replaceChildren(...list.map((x, k) => videoCard(x, { current: k === i })));
+      row.children[i]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (hovering && !onButton) startOverview();
+    }
+
+    let hovering = false;
+    let onButton = false;
+    section.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { hovering = true; startOverview(); } });
+    section.addEventListener("pointerleave", () => { hovering = false; stopOverview(); });
+    section.addEventListener("pointerover", (e) => {
+      const now = Boolean(e.target.closest("button, a"));
+      if (now === onButton) return;
+      onButton = now;
+      if (!hovering) return;
+      if (onButton) stopOverview(); else startOverview();
+    });
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    every(7000, () => { if (!hovering && !reduced && list.length > 1 && document.visibilityState === "visible") show(i + 1); });
+    life.signal.addEventListener("abort", stopOverview, { once: true });
+    show(0);
+    return [section, h("h2", { class: "row-head" }, "Also in progress"), row];
   }
 
   async function homeView() {
-    const { videos } = await api("GET", "/api/videos");
-    if (!videos.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video.");
-    return h("div", { class: "grid" }, videos.map(videoCard));
+    const { videos } = await api("GET", "/api/library");
+    if (!videos.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video, or open a channel to subscribe.");
+    const inProgress = videos.filter(unfinished).sort((a, b) => b.progress.at - a.progress.at).slice(0, 10);
+    const grid = h("div", { class: "grid" });
+    let filter = "All";
+    const FILTERS = { All: () => true, Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
+    const bar = h("div");
+    const draw = () => {
+      bar.replaceChildren(chips(Object.keys(FILTERS), filter, (f) => { filter = f; draw(); }));
+      const shown = videos.filter(FILTERS[filter]);
+      grid.replaceChildren(...(shown.length ? shown.map((v) => videoCard(v)) : [h("p", { class: "muted" }, "Nothing here.")]));
+    };
+    draw();
+    return h("div", { class: "home" }, inProgress.length ? hero(inProgress) : null, bar, grid);
+  }
+
+  function channelChip(ch) {
+    const initial = h("span", { class: "avatar-sm" }, ch.avatar ? h("img", { src: ch.avatar, alt: "" }) : (ch.name || "?")[0].toUpperCase());
+    return h("a", { class: "channel-chip", href: `/channel/${ch.id}` }, initial, h("span", null, ch.name));
+  }
+
+  function subscribeButton(ch, onChange) {
+    const btn = h("button", { class: `btn ${ch.subscribed ? "" : "primary"}`, "aria-pressed": String(Boolean(ch.subscribed)) }, ch.subscribed ? "Subscribed" : "Subscribe");
+    const error = h("span", { class: "error" });
+    btn.addEventListener("click", () => busy(btn, error, async () => {
+      if (ch.subscribed) await api("DELETE", `/api/subscriptions/${ch.id}`);
+      else await api("POST", "/api/subscriptions", { channel: ch.id, mode: "new" });
+      ch.subscribed = !ch.subscribed;
+      btn.textContent = ch.subscribed ? "Subscribed" : "Subscribe";
+      btn.className = `btn ${ch.subscribed ? "" : "primary"}`;
+      btn.setAttribute("aria-pressed", String(ch.subscribed));
+      refreshSidebar();
+      onChange?.(ch);
+    }));
+    return h("span", { class: "toolbar" }, btn, error);
   }
 
   async function watchView(id) {
-    const { video } = await api("GET", `/api/videos/${encodeURIComponent(id)}`);
-    document.title = `${video.title} · Better-YT`;
-    return h("div", { class: "watch" },
-      h("video", { class: "player", src: `/media/video/${video.id}`, poster: video.thumb, controls: true, autoplay: true, preload: "metadata" }),
-      h("h1", { class: "watch-title" }, video.title),
-      h("p", { class: "mono" }, `${video.channel}${video.duration ? " · " + duration(video.duration) : ""}`),
-      video.description ? h("p", { class: "desc" }, video.description) : null);
+    const data = await api("GET", `/api/watch/${encodeURIComponent(id)}`);
+    const v = data.video;
+    document.title = `${v.title} · Better-YT`;
+    let stage;
+    if (v.inLibrary) {
+      const player = h("video", { class: "player", src: `/media/video/${v.id}`, poster: v.thumb, controls: true, autoplay: true, preload: "metadata", playsinline: true });
+      const start = data.progress && !data.progress.completed ? data.progress.position : 0;
+      if (start) player.addEventListener("loadedmetadata", () => { player.currentTime = start; }, { once: true });
+      let last = 0;
+      const save = (force) => {
+        if (!player.duration || (!force && Math.abs(player.currentTime - last) < 10)) return;
+        last = player.currentTime;
+        api("POST", `/api/videos/${v.id}/progress`, { position: player.currentTime, duration: player.duration }).catch(() => {});
+      };
+      player.addEventListener("timeupdate", () => save(false));
+      player.addEventListener("pause", () => save(true));
+      player.addEventListener("ended", () => save(true));
+      life.signal.addEventListener("abort", () => save(true), { once: true });
+      stage = player;
+    } else {
+      const note = h("p", { class: "muted" });
+      const error = h("p", { class: "error", role: "alert" });
+      const btn = h("button", { class: "btn primary" }, "Download and play");
+      const poll = () => api("GET", `/api/watch/${v.id}`).then((d) => {
+        if (d.video.inLibrary) return shell();
+        note.textContent = d.video.queue === "downloading" ? "Downloading… it will start playing here." : d.video.queue === "waiting" ? "Waiting in the queue…" : d.video.queue === "failed" ? "The download failed. See the queue for details." : "";
+      }).catch(() => {});
+      btn.addEventListener("click", () => busy(btn, error, async () => {
+        await api("POST", `/api/watch/${v.id}/fetch`, {});
+        btn.hidden = true;
+        poll();
+        every(2000, poll);
+      }));
+      if (v.queue === "waiting" || v.queue === "downloading") { btn.hidden = true; poll(); every(2000, poll); }
+      stage = h("div", { class: "player not-saved" }, v.thumb ? h("img", { src: v.thumb, alt: "" }) : null,
+        h("div", { class: "not-saved-body" }, h("strong", null, "Not on your server yet"), btn, note, error));
+    }
+    const ch = data.channel;
+    const desc = v.description ? h("details", { class: "desc" }, h("summary", null, v.description.split("\n")[0].slice(0, 140) || "Description"), h("p", null, v.description)) : null;
+    return h("div", { class: "watch-layout" },
+      h("div", { class: "watch" }, stage,
+        h("h1", { class: "watch-title" }, v.title),
+        h("div", { class: "toolbar" }, ch ? channelChip(ch) : v.channel ? h("span", null, v.channel) : null, ch ? subscribeButton(ch) : null,
+          h("span", { class: "spacer" }), v.duration ? h("span", { class: "mono" }, duration(v.duration)) : null),
+        desc),
+      h("aside", { class: "up-next" }, h("h2", null, "Up next"), data.upNext.length ? data.upNext.map((x) => videoCard(x)) : h("p", { class: "muted" }, "Download more videos to see them here.")));
+  }
+
+  async function searchView() {
+    const params = new URLSearchParams(location.search);
+    const q = params.get("q") || "";
+    const where = params.get("where") === "youtube" ? "youtube" : "library";
+    const tabs = chips(["On this server", "YouTube"], where === "youtube" ? "YouTube" : "On this server", (t) =>
+      go(`/search?q=${encodeURIComponent(q)}${t === "YouTube" ? "&where=youtube" : ""}`));
+    if (!q) return h("div", null, tabs, emptyState("Search your videos", "Type in the search box at the top. Switch to YouTube to search there."));
+    const { results } = await api("GET", `/api/search?q=${encodeURIComponent(q)}&where=${where}`);
+    const note = results.length ? null : emptyState(where === "youtube" ? "Nothing found on YouTube" : "Nothing on your server matches", where === "youtube" ? "Try different words." : "Try the YouTube tab.");
+    return h("div", null, tabs, h("p", { class: "mono" }, `${results.length} result${results.length === 1 ? "" : "s"} for “${q}”`), note, h("div", { class: "grid" }, results.map((r) => videoCard(r))));
+  }
+
+  async function subscriptionsView() {
+    const { channels, feed } = await api("GET", "/api/subscriptions");
+    if (!channels.length) return emptyState("No subscriptions yet", "Paste a channel link (or @handle) into the search box, or open a channel from a video, then press Subscribe.");
+    return h("div", null,
+      h("div", { class: "channel-row" }, channels.map(channelChip)),
+      h("div", { class: "grid" }, feed.map((v) => videoCard(v))));
+  }
+
+  async function channelView(id) {
+    const data = await api("GET", `/api/channels/${encodeURIComponent(id)}`);
+    const ch = data.channel;
+    document.title = `${ch.name} · Better-YT`;
+    let tab = "All";
+    let query = "";
+    const grid = h("div", { class: "grid" });
+    const tabsWrap = h("div");
+    const search = h("input", { class: "input slim", type: "search", "aria-label": "Search this channel", placeholder: "Search this channel" });
+    search.addEventListener("input", () => { query = search.value.trim().toLowerCase(); draw(); });
+    const about = h("p", { class: "desc" }, ch.description || "No description.");
+    const settings = h("div", { class: "card", hidden: true });
+    const mode = h("select", { class: "btn", "aria-label": "What to download from this channel" },
+      [["new", "Download new uploads"], ["all", "Download the whole channel"], ["none", "Don’t download, just follow"]]
+        .filter(([v]) => v !== "all" || ch.mode === "all").map(([v, label]) => h("option", { value: v, selected: ch.mode === v }, label)));
+    const modeErr = h("span", { class: "error" });
+    mode.addEventListener("change", () => api("PUT", `/api/subscriptions/${ch.id}`, { mode: mode.value }).then(() => (modeErr.textContent = ""), (e) => (modeErr.textContent = e.message)));
+    const drawSettings = () => settings.replaceChildren(h("h2", null, "Channel settings"),
+      ch.subscribed ? h("div", { class: "row" }, h("span", null, "What to download"), mode) : h("p", { class: "muted" }, "Subscribe to choose what gets downloaded from this channel."), modeErr);
+    drawSettings();
+    const cog = h("button", { class: "icon-btn round", "aria-label": "Channel settings", "aria-expanded": "false" }, icon("cog"));
+    cog.addEventListener("click", () => { settings.hidden = !settings.hidden; cog.setAttribute("aria-expanded", String(!settings.hidden)); });
+    const refreshBtn = h("button", { class: "btn" }, "Refresh");
+    const refreshNote = h("span", { class: "mono" });
+    refreshBtn.addEventListener("click", () => busy(refreshBtn, refreshNote, async () => {
+      const r = await api("POST", `/api/channels/${ch.id}/refresh`, {});
+      refreshNote.textContent = r.fresh ? `${r.fresh} new` : "Up to date";
+      setTimeout(shell, 800);
+    }));
+
+    function draw() {
+      tabsWrap.replaceChildren(chips(["All", "Downloaded", "About"], tab, (t) => { tab = t; draw(); }));
+      about.hidden = tab !== "About";
+      search.hidden = tab === "About";
+      grid.hidden = tab === "About";
+      const list = tab === "Downloaded" ? data.saved : [...data.saved, ...data.listed];
+      const shown = list.filter((v) => !query || v.title.toLowerCase().includes(query));
+      grid.replaceChildren(...(shown.length ? shown.map((v) => videoCard(v)) : [h("p", { class: "muted" }, query ? `No videos match “${search.value}”.` : tab === "Downloaded" ? "Nothing downloaded from this channel yet." : "No videos listed yet.")]));
+    }
+    draw();
+    const banner = h("div", { class: "banner" });
+    if (ch.banner) banner.style.backgroundImage = `url("${ch.banner}")`;
+    return h("div", { class: "channel" }, banner,
+      h("div", { class: "channel-head" },
+        h("span", { class: "avatar-lg" }, ch.avatar ? h("img", { src: ch.avatar, alt: "" }) : ch.name[0].toUpperCase()),
+        h("div", { class: "channel-name" }, h("h1", null, ch.name), h("span", { class: "mono" }, [ch.handle, `${data.saved.length} downloaded`].filter(Boolean).join(" · "))),
+        subscribeButton(ch, () => { mode.value = "new"; drawSettings(); }), cog, refreshBtn, refreshNote),
+      settings,
+      h("div", { class: "toolbar" }, tabsWrap, h("span", { class: "spacer" }), search),
+      grid, about);
+  }
+
+  async function refreshSidebar() {
+    const list = document.querySelector(".side-channels");
+    if (!list) return;
+    try {
+      const { channels } = await api("GET", "/api/subscriptions");
+      list.replaceChildren(...(channels.length
+        ? channels.map((c) => h("a", { class: "nav-link channel-link", href: `/channel/${c.id}`, title: c.name, "aria-current": location.pathname === `/channel/${c.id}` ? "page" : null },
+          h("span", { class: "avatar-sm" }, c.avatar ? h("img", { src: c.avatar, alt: "" }) : c.name[0].toUpperCase()), h("span", { class: "label" }, c.name)))
+        : [h("p", { class: "side-empty" }, "Channels you subscribe to appear here.")]));
+    } catch { /* keep what's there */ }
   }
 
   async function addView() {
@@ -298,6 +540,18 @@
       done.replaceChildren(`Added ${r.added} to the queue${r.skipped ? `, ${r.skipped} already saved or queued` : ""}. `, h("a", { href: "/queue" }, "Open the queue"));
       go_.disabled = true;
     }));
+    let subscribe = null;
+    if (info.kind === "channel") {
+      const modeSel = h("select", { class: "btn", "aria-label": "What to download" }, h("option", { value: "new" }, "Download new uploads"), h("option", { value: "none" }, "Don’t download, just follow"));
+      const subBtn = h("button", { class: "btn primary" }, "Subscribe");
+      subBtn.addEventListener("click", () => busy(subBtn, error, async () => {
+        const r = await api("POST", "/api/subscriptions", { channel: text, mode: modeSel.value });
+        refreshSidebar();
+        go(`/channel/${r.channel.id}`);
+      }));
+      subscribe = h("div", { class: "toolbar" }, modeSel, subBtn);
+      go_.className = "btn";
+    }
     const heading = info.kind === "video" ? "YouTube video" : `${info.kind === "playlist" ? "Playlist" : "Channel"}: ${info.title || info.id}`;
     box.replaceChildren(
       h("h2", null, heading),
@@ -307,7 +561,7 @@
       info.inLibrary
         ? h("p", null, "Already in your library. ", h("a", { href: `/watch/${info.id}` }, "Watch it"))
         : h("div", { class: "toolbar" }, keep, go_),
-      error, done);
+      subscribe, error, done);
     return box;
   }
 
@@ -436,7 +690,8 @@
     const isAdmin = account.role === "admin";
     let path = location.pathname;
     const watch = /^\/watch\/([A-Za-z0-9_-]{11})$/.exec(path);
-    let page = watch ? { title: "Watch", view: () => watchView(watch[1]) } : PAGES[path];
+    const chan = /^\/channel\/(UC[A-Za-z0-9_-]{22})$/.exec(path);
+    let page = watch ? { title: "Watch", view: () => watchView(watch[1]) } : chan ? { title: "Channel", view: () => channelView(chan[1]) } : PAGES[path];
     if (!page || (page.admin && !isAdmin)) { path = "/"; page = PAGES["/"]; }
     document.title = `${page.title} · Better-YT`;
 
@@ -444,7 +699,7 @@
     const sidebar = h("nav", { class: `sidebar${collapsed ? " collapsed" : ""}`, "aria-label": "Main" },
       NAV.map((n) => h("a", { class: "nav-link", href: n.path, "aria-current": n.path === path ? "page" : null, title: n.label }, icon(n.icon), h("span", { class: "label" }, n.label))),
       h("div", { class: "side-heading" }, "Channels"),
-      h("p", { class: "side-empty" }, "Channels you subscribe to appear here."),
+      h("div", { class: "side-channels" }),
       h("div", { class: "side-foot" },
         h("span", { class: "mono version" }, `Better-YT ${state.status.version}`),
         isAdmin ? h("a", { class: "icon-btn", href: "/settings", "aria-label": "Server settings", title: "Server settings" }, icon("cog")) : null));
@@ -487,13 +742,14 @@
     updateBadge();
     every(5000, updateBadge);
 
-    const content = h("div", { class: "page-body" }, h("p", { class: "muted" }, "Loading…"));
-    const main = h("main", { class: "main", id: "main" }, watch ? null : h("div", { class: "page-head" }, h("h1", null, page.title)), content);
+    const content = h("div", { class: "page-body" }, h("p", { class: "muted" }, chan ? "Loading the channel from YouTube…" : "Loading…"));
+    const main = h("main", { class: "main", id: "main" }, watch || chan ? null : h("div", { class: "page-head" }, h("h1", null, page.title)), content);
     const thisLife = life;
     Promise.resolve().then(() => page.view()).then(
       (view) => { if (!thisLife.signal.aborted) content.replaceChildren(view); },
       (err) => { if (!thisLife.signal.aborted) content.replaceChildren(emptyState("Something went wrong", err.message)); });
 
+    setTimeout(refreshSidebar, 0);
     render(h("div", { class: "shell" },
       h("header", { class: "topbar" }, toggleNav, logo({ href: "/", "aria-label": "Better-YT home" }), searchForm, h("div", { class: "spacer" }), queueLink, bell, avatar),
       h("div", { class: "body" }, sidebar, main)));

@@ -1,0 +1,237 @@
+/**
+ * Routes for watching: the library with each person's progress, search,
+ * the video page, YouTube thumbnails, channels and subscriptions.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const H = require("./http");
+const ytdlp = require("./ytdlp");
+const { VIDEO_ID } = require("./lib/links");
+
+const COMPLETE_AT = 0.92;
+const MIN_PROGRESS_SECONDS = 10;
+const SEARCH_CACHE_MS = 24 * 60 * 60 * 1000;
+const THUMB_CACHE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function createCache(db) {
+  const get = db.prepare("SELECT value, fetched_at FROM cache WHERE key = ?");
+  const put = db.prepare("INSERT INTO cache (key, value, fetched_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value, fetched_at = excluded.fetched_at");
+  return {
+    get(key, maxAgeMs) {
+      const r = get.get(key);
+      return r && Date.now() - r.fetched_at < maxAgeMs ? JSON.parse(r.value) : null;
+    },
+    set: (key, value) => put.run(key, JSON.stringify(value), Date.now()),
+  };
+}
+
+function registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log }) {
+  const cache = createCache(db);
+  const q = {
+    list: db.prepare(`SELECT v.id, v.title, v.duration, v.upload_date, v.added_at, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel,
+        p.position, p.duration AS p_duration, p.completed, p.updated_at AS watched_at
+      FROM videos v JOIN channels c ON c.id = v.channel_id
+      LEFT JOIN watch_progress p ON p.video_id = v.id AND p.account_id = ?
+      ORDER BY v.added_at DESC LIMIT 1000`),
+    search: db.prepare(`SELECT v.id, v.title, v.duration, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel
+      FROM videos v JOIN channels c ON c.id = v.channel_id
+      WHERE v.title LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' ORDER BY v.added_at DESC LIMIT 100`),
+    progress: db.prepare("SELECT position, duration, completed FROM watch_progress WHERE account_id = ? AND video_id = ?"),
+    saveProgress: db.prepare(`INSERT INTO watch_progress (account_id, video_id, position, duration, completed, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO UPDATE SET position = excluded.position, duration = excluded.duration, completed = excluded.completed, updated_at = excluded.updated_at`),
+    clearProgress: db.prepare("DELETE FROM watch_progress WHERE account_id = ? AND video_id = ?"),
+    listed: db.prepare(`SELECT cv.title, cv.duration, c.id AS channel_id, c.name AS channel FROM channel_videos cv JOIN channels c ON c.id = cv.channel_id WHERE cv.video_id = ? LIMIT 1`),
+    upNext: db.prepare(`SELECT v.id, v.title, v.duration, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel
+      FROM videos v JOIN channels c ON c.id = v.channel_id WHERE v.id != ?
+      ORDER BY (v.channel_id = ?) DESC, v.added_at DESC LIMIT 12`),
+  };
+
+  const thumbOf = (id, inLibrary) => (inLibrary ? `/media/thumb/${id}` : `/media/yt-thumb/${id}`);
+  const card = (r) => ({ id: r.id, title: r.title, duration: r.duration, channel: r.channel, channelId: r.channel_id, inLibrary: true, thumb: r.has_thumb ? `/media/thumb/${r.id}` : null });
+  const idParam = (req) => {
+    if (!VIDEO_ID.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    return req.params.id;
+  };
+
+  // ---- library and progress ----
+
+  router.get("/api/library", (req) => {
+    const a = signedIn(req);
+    return {
+      videos: q.list.all(a.id).map((r) => ({
+        ...card(r),
+        addedAt: r.added_at,
+        progress: r.position != null ? { position: r.position, duration: r.p_duration, completed: Boolean(r.completed), at: r.watched_at } : null,
+      })),
+    };
+  });
+
+  router.post("/api/videos/:id/progress", async (req) => {
+    const a = signedIn(req);
+    const id = idParam(req);
+    const { position, duration, reset } = await H.readJson(req);
+    if (reset) return { ok: q.clearProgress.run(a.id, id).changes > 0 };
+    const pos = Number(position);
+    const dur = Number(duration);
+    if (!Number.isFinite(pos) || pos < 0) throw new H.HttpError(400, "Invalid position.");
+    if (pos < MIN_PROGRESS_SECONDS && !(dur > 0 && pos / dur >= COMPLETE_AT)) return { ok: true, saved: false };
+    const completed = dur > 0 && pos / dur >= COMPLETE_AT ? 1 : 0;
+    q.saveProgress.run(a.id, id, pos, Number.isFinite(dur) ? dur : null, completed, Date.now());
+    return { ok: true, saved: true, completed: Boolean(completed) };
+  });
+
+  // ---- the video page ----
+
+  router.get("/api/watch/:id", (req) => {
+    const a = signedIn(req);
+    const id = idParam(req);
+    const saved = library.get(id);
+    const progress = q.progress.get(a.id, id) || null;
+    if (saved) {
+      return {
+        video: { ...saved, inLibrary: true },
+        progress,
+        upNext: q.upNext.all(id, saved.channelId).map(card),
+        channel: channels.summary(saved.channelId, a.id),
+      };
+    }
+    const known = q.listed.get(id) || cache.get(`video:${id}`, Infinity) || {};
+    return {
+      video: { id, title: known.title || "YouTube video", channel: known.channel || null, channelId: known.channel_id || known.channelId || null, duration: known.duration || null, inLibrary: false, thumb: thumbOf(id, false), queue: downloads.statusOf(id) },
+      progress,
+      upNext: q.upNext.all(id, known.channel_id || "").map(card),
+      channel: (() => {
+        const cid = known.channel_id || known.channelId;
+        if (!cid) return null;
+        return channels.summary(cid, a.id) || { id: cid, name: known.channel || "Channel", avatar: null, subscribed: false, mode: null };
+      })(),
+    };
+  });
+
+  /** Puts a video at the front of the queue so it can be watched soon. */
+  router.post("/api/watch/:id/fetch", (req) => {
+    const a = canDownload(req);
+    const id = idParam(req);
+    if (library.has(id)) return { status: "done" };
+    if (downloads.statusOf(id) === "failed") db.prepare("DELETE FROM downloads WHERE video_id = ? AND status = 'failed'").run(id);
+    const known = cache.get(`video:${id}`, Infinity) || q.listed.get(id) || {};
+    downloads.add([{ id, title: known.title }], { storage: "cache", addedBy: a.id, front: true });
+    return { status: downloads.statusOf(id) };
+  });
+
+  // ---- search ----
+
+  router.get("/api/search", async (req) => {
+    signedIn(req);
+    const url = new URL(req.url, "http://local");
+    const text = String(url.searchParams.get("q") || "").trim().slice(0, 200);
+    if (!text) return { results: [] };
+    if (url.searchParams.get("where") !== "youtube") {
+      const like = `%${text.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+      return { results: q.search.all(like, like).map(card) };
+    }
+    const key = `search:${text.toLowerCase()}`;
+    let results = cache.get(key, SEARCH_CACHE_MS);
+    if (!results) {
+      try {
+        results = await ytdlp.search(config, text);
+      } catch (err) {
+        throw new H.HttpError(502, err.message);
+      }
+      cache.set(key, results);
+      for (const r of results) cache.set(`video:${r.id}`, r);
+    }
+    return { results: results.map((r) => ({ ...r, inLibrary: library.has(r.id), thumb: thumbOf(r.id, library.has(r.id)) })) };
+  });
+
+  // ---- channels and subscriptions ----
+
+  router.get("/api/subscriptions", (req) => {
+    const a = signedIn(req);
+    return { channels: channels.mine(a.id), feed: channels.feed(a.id).map((v) => ({ ...v, thumb: thumbOf(v.id, v.inLibrary) })) };
+  });
+
+  router.post("/api/subscriptions", async (req) => {
+    const a = canDownload(req);
+    const { channel, mode } = await H.readJson(req);
+    try {
+      return await channels.subscribe(a.id, String(channel || ""), mode || "new");
+    } catch (err) {
+      throw new H.HttpError(400, err.message);
+    }
+  });
+
+  router.put("/api/subscriptions/:id", async (req) => {
+    const a = canDownload(req);
+    const { mode } = await H.readJson(req);
+    try {
+      channels.setMode(a.id, req.params.id, mode);
+    } catch (err) {
+      throw new H.HttpError(400, err.message);
+    }
+    return { ok: true };
+  });
+
+  router.delete("/api/subscriptions/:id", (req) => ({ ok: channels.unsubscribe(signedIn(req).id, req.params.id) }));
+
+  router.get("/api/channels/:id", async (req) => {
+    const a = signedIn(req);
+    if (!/^UC[A-Za-z0-9_-]{22}$/.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    let page;
+    try {
+      page = await channels.page(req.params.id, a.id);
+    } catch (err) {
+      throw new H.HttpError(404, err.message);
+    }
+    const saved = db.prepare(`SELECT v.id, v.title, v.duration, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel
+      FROM videos v JOIN channels c ON c.id = v.channel_id WHERE v.channel_id = ? ORDER BY v.upload_date DESC, v.episode DESC`).all(req.params.id).map(card);
+    const listed = page.listed.filter((v) => !v.inLibrary).map((v) => ({ ...v, channel: page.channel.name, channelId: page.channel.id, thumb: thumbOf(v.id, false) }));
+    return { channel: page.channel, saved, listed };
+  });
+
+  router.post("/api/channels/:id/refresh", async (req) => {
+    signedIn(req);
+    if (!/^UC[A-Za-z0-9_-]{22}$/.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    try {
+      const { fresh } = await channels.refresh({ url: `https://www.youtube.com/channel/${req.params.id}/videos` });
+      return { fresh: fresh.length };
+    } catch (err) {
+      throw new H.HttpError(502, err.message);
+    }
+  });
+
+  // ---- images that come from YouTube, fetched by the server so the browser never contacts Google ----
+
+  const thumbDir = path.join(config.dataDir, "cache", "thumbs");
+  async function youtubeThumb(id) {
+    const file = path.join(thumbDir, `${id}.jpg`);
+    try {
+      if (Date.now() - fs.statSync(file).mtimeMs < THUMB_CACHE_MS) return file;
+    } catch { /* not cached yet */ }
+    const res = await fetch(`https://i.ytimg.com/vi/${id}/mqdefault.jpg`, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok || !(res.headers.get("content-type") || "").startsWith("image/")) return null;
+    fs.mkdirSync(thumbDir, { recursive: true });
+    fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    return file;
+  }
+
+  /** Handles /media/yt-thumb/<id> and /media/channel/<id>/<avatar|banner>; returns a file or null. */
+  return async function mediaFile(pathname) {
+    let m = /^\/media\/yt-thumb\/([A-Za-z0-9_-]{11})$/.exec(pathname);
+    if (m) {
+      if (library.has(m[1])) return library.filePath(m[1], "thumb");
+      if (config.offline) return null;
+      try {
+        return await youtubeThumb(m[1]);
+      } catch (err) {
+        log(`[thumbs] ${m[1]}: ${err.message}`);
+        return null;
+      }
+    }
+    m = /^\/media\/channel\/(UC[A-Za-z0-9_-]{22})\/(avatar|banner)$/.exec(pathname);
+    if (m) return channels.imagePath(m[1], m[2]);
+    return undefined;
+  };
+}
+
+module.exports = { registerViewing, createCache, COMPLETE_AT };

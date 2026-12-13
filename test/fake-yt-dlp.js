@@ -11,11 +11,36 @@ const mode = process.env.FAKE_YTDLP_MODE || "ok";
 const url = args[args.indexOf("--") + 1] || "";
 
 if (args.includes("--flat-playlist")) {
+  if (mode === "fail") {
+    process.stderr.write("ERROR: [youtube] This channel does not exist.\n");
+    process.exit(1);
+  }
+  if (url.startsWith("ytsearch")) {
+    const q = url.slice(url.indexOf(":") + 1);
+    process.stdout.write(JSON.stringify({ entries: [
+      { id: "searchRes01", title: `Result for ${q}`, duration: 61, channel: "Deep Field", channel_id: "UCdeepFieldTest000000001" },
+      { id: "searchRes02", title: "Another result", duration: 300, channel: "Deep Field", channel_id: "UCdeepFieldTest000000001" },
+    ] }));
+    process.exit(0);
+  }
+  if (/\/channel\/|\/@/.test(url)) {
+    const ids = (process.env.FAKE_CHANNEL_IDS || "aaaaaaaaaa1,aaaaaaaaaa2").split(",");
+    process.stdout.write(JSON.stringify({
+      id: "UCbenchLabTest0000000001", channel_id: "UCbenchLabTest0000000001", channel: "Bench Lab", title: "Bench Lab - Videos",
+      uploader_id: "@BenchLab", description: "Electronics.",
+      entries: ids.map((id, i) => ({ id, title: `Upload ${id}`, duration: 100 + i })),
+    }));
+    process.exit(0);
+  }
   process.stdout.write(JSON.stringify({ title: "Sample playlist", entries: [{ id: "aaaaaaaaaa1", title: "First" }, { id: "aaaaaaaaaa2", title: "Second" }, { id: "not-an-id", title: "Bad" }] }));
   process.exit(0);
 }
 if (mode === "fail") {
   process.stderr.write("WARNING: noise\nERROR: [youtube] abc: Sign in to confirm you're not a bot\n");
+  process.exit(1);
+}
+if (mode === "403-once" && !args.join(" ").includes("player_client=web_safari")) {
+  process.stderr.write("ERROR: unable to download video data: HTTP Error 403: Forbidden\n");
   process.exit(1);
 }
 

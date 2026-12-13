@@ -26,6 +26,8 @@ function createDownloads({ db, config, library, log = console.log, sleep }) {
     history: db.prepare(`SELECT * FROM downloads WHERE status IN ('done', 'failed') ORDER BY finished_at DESC LIMIT ${HISTORY_LIMIT}`),
     queued: db.prepare("SELECT 1 FROM downloads WHERE video_id = ? AND status IN ('waiting', 'downloading')"),
     maxPos: db.prepare("SELECT COALESCE(MAX(position), 0) AS p FROM downloads"),
+    minPos: db.prepare("SELECT COALESCE(MIN(position), 0) AS p FROM downloads WHERE status = 'waiting'"),
+    queuedFor: db.prepare("SELECT status FROM downloads WHERE video_id = ? ORDER BY id DESC LIMIT 1"),
     insert: db.prepare("INSERT INTO downloads (url, video_id, title, storage, status, position, added_by, added_at) VALUES (?, ?, ?, ?, 'waiting', ?, ?, ?)"),
     start: db.prepare("UPDATE downloads SET status = 'downloading', progress = 0, error = NULL WHERE id = ?"),
     progress: db.prepare("UPDATE downloads SET progress = ? WHERE id = ?"),
@@ -54,11 +56,11 @@ function createDownloads({ db, config, library, log = console.log, sleep }) {
   }
 
   /** Adds videos (by YouTube ID) to the end of the queue. Skips duplicates. */
-  function add(items, { storage = "keep", addedBy = null } = {}) {
+  function add(items, { storage = "keep", addedBy = null, front = false } = {}) {
     const added = [];
     const skipped = [];
     transaction(db, () => {
-      let pos = q.maxPos.get().p;
+      let pos = front ? q.minPos.get().p - items.length - 1 : q.maxPos.get().p;
       for (const it of items) {
         if (library.has(it.id) || q.queued.get(it.id)) { skipped.push(it.id); continue; }
         pos += 1;
@@ -80,8 +82,8 @@ function createDownloads({ db, config, library, log = console.log, sleep }) {
     q.start.run(item.id);
     let lastSaved = 0;
     try {
-      await ytdlp.run(config, ytdlp.downloadArgs(config, {
-        url: item.url, dir,
+      const attempt = (fallback) => ytdlp.run(config, ytdlp.downloadArgs(config, {
+        url: item.url, dir, fallback,
         quality: settings.get("quality", "1080p"),
         comments: settings.get("downloadComments", true),
       }), {
@@ -94,6 +96,14 @@ function createDownloads({ db, config, library, log = console.log, sleep }) {
           }
         },
       });
+      try {
+        await attempt(false);
+      } catch (err) {
+        if (err.cancelled || !ytdlp.NEEDS_FALLBACK.test(err.raw || "")) throw err;
+        log(`[download] ${item.video_id}: retrying with another player client`);
+        for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+        await attempt(true);
+      }
       const { video, existed } = library.addDownloaded({ dir, storage: item.storage, addedBy: item.added_by });
       q.finish.run("done", existed ? "Already in your library." : null, 1, video.title, Date.now(), item.id);
       log(`[download] ${existed ? "skipped (already in library)" : "saved"} ${video.id} ${video.title}`);
@@ -141,6 +151,8 @@ function createDownloads({ db, config, library, log = console.log, sleep }) {
 
   return {
     add,
+    /** Latest queue status for a video: waiting, downloading, done, failed or null. */
+    statusOf: (videoId) => q.queuedFor.get(videoId)?.status || null,
     poke,
     state() {
       const current = q.current.get();

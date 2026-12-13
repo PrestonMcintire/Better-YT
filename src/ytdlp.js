@@ -11,6 +11,13 @@ const { parseYtDlpError } = require("./lib/error-parse");
 const FORMAT_SORT = "hasvid,hasaud,lang,vcodec:h264,acodec:mp4a,res,br";
 const HEIGHTS = { "1080p": 1080, "720p": 720 };
 
+/**
+ * When YouTube refuses a stream, the same download often works through a
+ * different player client (learned in Better-YT 1.x).
+ */
+const FALLBACK_CLIENT = "web_safari";
+const NEEDS_FALLBACK = /http error 403|403:\s*forbidden|no video formats found|requested format is not available|this video is drm protected/i;
+
 function binary(config) {
   if (config.ytdlpPath) return config.ytdlpPath;
   const local = path.join(config.dataDir, "bin", "yt-dlp");
@@ -35,7 +42,8 @@ function commonArgs(config) {
 }
 
 /** Arguments to download one video into `dir` as video.*, thumb.jpg, info.info.json. */
-function downloadArgs(config, { url, dir, quality, comments }) {
+function downloadArgs(config, { url, dir, quality, comments, fallback = false }) {
+  const youtube = [comments && "max_comments=1000,all,100,10", fallback && `player_client=${FALLBACK_CLIENT}`].filter(Boolean).join(";");
   return [
     ...commonArgs(config),
     "--no-playlist",
@@ -44,7 +52,8 @@ function downloadArgs(config, { url, dir, quality, comments }) {
     ...formatArgs(quality),
     "--write-info-json",
     "--write-thumbnail", "--convert-thumbnails", "jpg",
-    ...(comments ? ["--write-comments", "--extractor-args", "youtube:max_comments=1000,all,100,10"] : []),
+    ...(comments ? ["--write-comments"] : []),
+    ...(youtube ? ["--extractor-args", `youtube:${youtube}`] : []),
     "-o", path.join(dir, "video.%(ext)s"),
     "-o", `thumbnail:${path.join(dir, "thumb.%(ext)s")}`,
     "-o", `infojson:${path.join(dir, "info")}`,
@@ -101,14 +110,42 @@ function progressOf(line) {
   return done >= 0 && total > 0 ? Math.min(1, done / total) : null;
 }
 
+const clean = (text, max = 300) => String(text ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
+const ID = /^[A-Za-z0-9_-]{11}$/;
+
+function entriesOf(data) {
+  return (data.entries || [])
+    .filter((e) => e && ID.test(e.id || ""))
+    .map((e) => ({ id: e.id, title: clean(e.title || e.id), duration: Number.isFinite(e.duration) ? Math.round(e.duration) : null, channel: clean(e.channel || e.uploader || "", 120) || null, channelId: /^UC[A-Za-z0-9_-]{22}$/.test(e.channel_id || "") ? e.channel_id : null }));
+}
+
 /** Lists the videos in a playlist or channel without downloading them. */
 async function listEntries(config, url, { limit = 5000 } = {}) {
   const out = await run(config, [...commonArgs(config), "--flat-playlist", "-J", "--playlist-end", String(limit), "--", url], { timeoutMs: 5 * 60 * 1000 });
   const data = JSON.parse(out);
-  const entries = (data.entries || [])
-    .filter((e) => e && /^[A-Za-z0-9_-]{11}$/.test(e.id || ""))
-    .map((e) => ({ id: e.id, title: String(e.title || e.id).slice(0, 300) }));
-  return { title: String(data.title || data.channel || "").slice(0, 300), entries };
+  const channelId = [data.channel_id, data.id].find((x) => /^UC[A-Za-z0-9_-]{22}$/.test(x || "")) || null;
+  const thumb = (name) => (data.thumbnails || []).find((t) => t.id === name)?.url || null;
+  return {
+    title: clean(data.channel || data.title || ""),
+    entries: entriesOf(data),
+    channel: channelId ? {
+      id: channelId,
+      name: clean(data.channel || data.uploader || data.title || channelId, 120),
+      handle: /^@[A-Za-z0-9_.-]{3,30}$/.test(data.uploader_id || "") ? data.uploader_id : null,
+      description: clean(data.description || "", 5000) || null,
+      url: `https://www.youtube.com/channel/${channelId}`,
+      avatar: thumb("avatar_uncropped"),
+      banner: thumb("banner_uncropped"),
+    } : null,
+  };
 }
 
-module.exports = { binary, formatArgs, downloadArgs, run, progressOf, listEntries, FORMAT_SORT };
+/** Searches YouTube. The query only ever follows the fixed ytsearch prefix. */
+async function search(config, query, { limit = 20 } = {}) {
+  const q = clean(query, 200);
+  if (!q) return [];
+  const out = await run(config, [...commonArgs(config), "--flat-playlist", "-J", "--", `ytsearch${limit}:${q}`], { timeoutMs: 60 * 1000 });
+  return entriesOf(JSON.parse(out));
+}
+
+module.exports = { NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };

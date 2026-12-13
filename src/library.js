@@ -84,10 +84,11 @@ function createLibrary({ db, config }) {
           const cp = L.channelPaths({ channelName: info.channel || info.uploader || info.channel_id, channelId: info.channel_id });
           q.addChannel.run(info.channel_id, info.channel || info.uploader || info.channel_id, info.channel_url || null, null, cp.dir, now, now);
           channel = q.channel.get(info.channel_id);
-          fs.mkdirSync(abs(cp.dir), { recursive: true });
-          const nfo = abs(cp.nfo);
-          if (!fs.existsSync(nfo)) fs.writeFileSync(nfo, tvshowNfo({ title: channel.name, channelId: channel.id, url: channel.url }));
         }
+        // A channel followed before anything was downloaded has no folder yet.
+        fs.mkdirSync(abs(channel.folder), { recursive: true });
+        const nfo = abs(path.posix.join(channel.folder, "tvshow.nfo"));
+        if (!fs.existsSync(nfo)) fs.writeFileSync(nfo, tvshowNfo({ title: channel.name, plot: channel.description, channelId: channel.id, url: channel.url }));
         const season = L.parseUploadDate(uploadDate).year;
         const episode = L.nextEpisode(uploadDate, q.used.all(channel.id, season).map((r) => r.episode));
         // The channel keeps the folder name it was first filed under.
@@ -137,6 +138,7 @@ function createLibrary({ db, config }) {
   }
 
   return {
+    abs,
     has: (id) => Boolean(q.has.get(id)),
     list: ({ limit = 60, offset = 0 } = {}) => q.list.all(Math.min(limit, 200), Math.max(offset, 0)).map(publicVideo),
     get(id) {

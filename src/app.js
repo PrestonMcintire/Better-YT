@@ -12,12 +12,14 @@ const { createLibrary } = require("./library");
 const { createDownloads } = require("./downloads");
 const { parseLink, VIDEO_ID } = require("./lib/links");
 const ytdlp = require("./ytdlp");
+const { createChannels } = require("./channels");
+const { registerViewing } = require("./viewing");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
 const SIGN_IN_WINDOW_MS = 15 * 60 * 1000;
 
-function createApp({ config, db, log = console.log, sleep }) {
+function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   const accounts = createAccounts(db);
   const settings = createSettings(db);
   const gate = createSetupGate({ log });
@@ -25,6 +27,7 @@ function createApp({ config, db, log = console.log, sleep }) {
   const failures = new Map();
   const library = createLibrary({ db, config });
   const downloads = createDownloads({ db, config, library, log, sleep });
+  const channels = createChannels({ db, config, library, downloads, log, autoCheck, pauseMs: autoCheck ? 3000 : 0 });
 
   function signedIn(req) {
     if (!req.account) throw new H.HttpError(401, "Sign in to continue.");
@@ -231,6 +234,8 @@ function createApp({ config, db, log = console.log, sleep }) {
     return req.method === "HEAD" ? res.end() : fs.createReadStream(file).pipe(res);
   }
 
+  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log });
+
   const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
 
   // ---- request handling ---------------------------------------------------
@@ -253,6 +258,12 @@ function createApp({ config, db, log = console.log, sleep }) {
         return;
       }
       if (req.method !== "GET" && req.method !== "HEAD") throw new H.HttpError(405, "Method not allowed.");
+      if (pathname.startsWith("/media/")) {
+        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
+        const image = await mediaFile(pathname);
+        if (image === null) throw new H.HttpError(404, "Not found.");
+        if (image) return sendMedia(req, res, image, "image/jpeg");
+      }
       const media = /^\/media\/(video|thumb)\/([A-Za-z0-9_-]{11})$/.exec(pathname);
       if (media) {
         if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
@@ -273,7 +284,8 @@ function createApp({ config, db, log = console.log, sleep }) {
     }
   }
 
-  handle.close = () => downloads.close();
+  handle.close = () => (channels.close(), downloads.close());
+  handle.channels = channels;
   return handle;
 }
 

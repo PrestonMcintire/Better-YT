@@ -96,6 +96,47 @@ const MIGRATIONS = [
       CREATE INDEX downloads_status ON downloads(status, position);
     `,
   },
+  {
+    id: 3,
+    name: "watch progress, subscriptions and channel listings",
+    sql: `
+      CREATE TABLE watch_progress (
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        video_id   TEXT NOT NULL,
+        position   REAL NOT NULL,
+        duration   REAL,
+        completed  INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, video_id)
+      );
+      CREATE INDEX watch_progress_recent ON watch_progress(account_id, updated_at);
+      CREATE TABLE subscriptions (
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        channel_id TEXT NOT NULL REFERENCES channels(id),
+        mode       TEXT NOT NULL CHECK (mode IN ('new', 'all', 'none')),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, channel_id)
+      );
+      CREATE TABLE channel_videos (
+        channel_id TEXT NOT NULL REFERENCES channels(id),
+        video_id   TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        duration   INTEGER,
+        list_order INTEGER NOT NULL,
+        first_seen INTEGER NOT NULL,
+        PRIMARY KEY (channel_id, video_id)
+      );
+      CREATE TABLE cache (
+        key        TEXT PRIMARY KEY,
+        value      TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
+      );
+      ALTER TABLE channels ADD COLUMN handle TEXT;
+      ALTER TABLE channels ADD COLUMN avatar TEXT;
+      ALTER TABLE channels ADD COLUMN banner TEXT;
+      ALTER TABLE channels ADD COLUMN listed_at INTEGER;
+    `,
+  },
 ];
 
 function open(file) {

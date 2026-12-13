@@ -1,5 +1,5 @@
 /* Preferences (yours) and Server settings (the admin's). */
-import { h, api, app, busy, every, emptyState, toast, dialog, toggleButton, chips } from "./ui.js";
+import { h, icon, api, app, busy, every, emptyState, toast, dialog, toggleButton, chips } from "./ui.js";
 import { SB } from "./player.js";
 
 const MODES = [["skip", "Skip automatically"], ["ask", "Ask (Enter skips)"], ["show", "Show on the seek bar"], ["off", "Off"]];
@@ -10,6 +10,32 @@ const row = (label, hint, control) => h("div", { class: "row" }, h("span", { cla
 async function savePrefs(changes) {
   const { preferences } = await api("PUT", "/api/preferences", changes);
   app.prefs = preferences;
+}
+
+/** Topics you follow: each one is a YouTube search with its own tab on Home. */
+async function topicsRow(server) {
+  if (!server.topics) return row("Topics I follow", "An admin has turned topic searches off on this server.", h("span"));
+  let { topics } = await api("GET", "/api/topics");
+  const list = h("div", { class: "topic-list" });
+  const input = h("input", { class: "input slim", placeholder: "Add a topic, like Sirens", maxlength: 60, "aria-label": "New topic" });
+  const add = h("button", { class: "btn slim", type: "button" }, icon("plus", 16), "Add");
+  const err = h("span", { class: "error" });
+  const draw = () => list.replaceChildren(...(topics.length ? topics.map((t) => h("span", { class: "topic-pill" }, `#${t.name}`,
+    h("button", { class: "icon-btn tiny", type: "button", "aria-label": `Stop following ${t.name}`, title: "Stop following", onClick: async () => {
+      try { await api("DELETE", `/api/topics/${t.id}`); topics = topics.filter((x) => x.id !== t.id); draw(); } catch (e) { toast(e.message); }
+    } }, icon("close", 14)))) : [h("span", { class: "muted" }, "None yet.")]));
+  add.addEventListener("click", () => busy(add, err, async () => {
+    if (!input.value.trim()) return input.focus();
+    const { topic } = await api("POST", "/api/topics", { name: input.value });
+    if (!topics.some((t) => t.id === topic.id)) topics.push(topic);
+    input.value = "";
+    draw();
+  }));
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add.click(); } });
+  draw();
+  return h("div", { class: "row topics-row" },
+    h("span", { class: "row-text" }, "Topics I follow", h("small", null, "Each topic is searched on YouTube every 4 hours. Its videos are suggested first and get their own tab on Home.")),
+    h("div", { class: "topic-edit" }, list, h("div", { class: "toolbar" }, input, add), err));
 }
 
 /** Preferences → Recommendations: on/off, where suggestions come from, how many in All. */
@@ -29,8 +55,9 @@ async function recommendationsSection(p, recsAmount) {
     h("p", { class: "muted small-heading" }, "Suggest videos from"),
     source("subscribed", "Channels I subscribe to", "New uploads from your subscriptions."),
     source("watched", "Channels I watch", "More from channels you finish videos from, even ones you don’t subscribe to."),
-    source("topics", "Topics I watch", "YouTube searches built from words in what you watch and like. This finds channels you haven’t seen, and is the only source that sends anything (those words) to YouTube.", !server.topics),
+    source("topics", "Searches from what I watch", "YouTube searches built from words in what you watch and like, to find channels you haven’t seen. Sends those words to YouTube.", !server.topics),
     source("server", "Videos on this server", "Unwatched videos already downloaded here, and channels other people on this server follow."),
+    await topicsRow(server),
     row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount));
   details.hidden = !p.recommendations;
   return section("Recommendations",

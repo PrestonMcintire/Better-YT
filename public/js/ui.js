@@ -153,6 +153,12 @@ export function dialog(title, body, buttons = [{ label: "OK", value: true, prima
         h("h2", null, title),
         typeof body === "string" ? h("p", { class: "muted" }, body) : body,
         h("div", { class: "toolbar end" }, buttons.map((b) => h("button", { class: `btn${b.primary ? " primary" : ""}${b.danger ? " danger" : ""}`, value: String(b.value) }, b.label)))));
+    // Enter in a text field means the main button, not the first one (often Cancel).
+    d.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.defaultPrevented || !(e.target instanceof HTMLInputElement) || e.target.type === "checkbox") return;
+      const main = d.querySelector(".btn.primary");
+      if (main) { e.preventDefault(); main.click(); }
+    });
     d.addEventListener("close", () => {
       const pick = buttons.find((b) => String(b.value) === d.returnValue);
       d.remove();

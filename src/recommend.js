@@ -15,6 +15,8 @@
  *               every visit
  *
  * Nothing about what you watch leaves the server except those search words.
+ * People can also follow topics ("Sirens"): each is a YouTube search whose
+ * results are suggested with a strong boost, and has its own tab on Home.
  * Each person chooses the sources (subscriptions, channels watched, topics,
  * this server); admins can turn recommendations or topic searches off for all.
  */
@@ -28,7 +30,9 @@ const HALF_LIFE_DAYS = 30;
 const DISCOVER_EVERY_MS = 4 * 60 * 60 * 1000;
 const PER_CHANNEL = 2;
 const PER_TOPIC = 4;
-const W = { affinity: 1.0, subscription: 0.6, like: 0.5, interest: 0.8, fresh: 0.3, ready: 0.15, ignored: 0.35, notInterested: 0.9 };
+const MAX_TOPICS = 30;
+const TOPIC_RESULTS = 40;
+const W = { followed: 0.9, affinity: 1.0, subscription: 0.6, like: 0.5, interest: 0.8, fresh: 0.3, ready: 0.15, ignored: 0.35, notInterested: 0.9 };
 const AMOUNTS = { none: 0, few: 4, some: 8, many: 16 };
 
 const STOP = new Set(("a an the and or of in on to for with my at is it by from new this that how what why you your our are was be its not " +
@@ -65,6 +69,46 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     open: db.prepare(`INSERT INTO rec_seen (account_id, video_id, opened) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET opened = 1`),
     hide: db.prepare(`INSERT INTO rec_seen (account_id, video_id, channel_id, hidden) VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET hidden = 1, channel_id = COALESCE(excluded.channel_id, channel_id)`),
     unhide: db.prepare("UPDATE rec_seen SET hidden = 0 WHERE account_id = ? AND video_id = ?"),
+    topics: db.prepare("SELECT id, name, created_at FROM topics WHERE account_id = ? ORDER BY created_at"),
+    topic: db.prepare("SELECT id, name FROM topics WHERE id = ? AND account_id = ?"),
+    addTopic: db.prepare("INSERT INTO topics (account_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"),
+    topicByName: db.prepare("SELECT id, name FROM topics WHERE account_id = ? AND name = ? COLLATE NOCASE"),
+    dropTopic: db.prepare("DELETE FROM topics WHERE id = ? AND account_id = ?"),
+  };
+
+  // ---- topics people follow: each is a YouTube search, kept for 4 hours and shared ----
+
+  const topicKey = (name) => `recs:topic:${name.toLowerCase()}`;
+  const topicSearches = new Map();
+  const topicsAllowed = () => settings.get("recsTopics", true) && settings.get("recsEnabled", true);
+  /** The search results for a topic, searching YouTube if they're missing or old. */
+  function searchTopic(name, { force = false } = {}) {
+    const cached = cache.get(topicKey(name), DISCOVER_EVERY_MS);
+    if (cached && !force) return Promise.resolve(cached.videos);
+    const k = name.toLowerCase();
+    if (!topicSearches.has(k)) {
+      topicSearches.set(k, ytdlp.search(config, name, { limit: TOPIC_RESULTS })
+        .then((videos) => { cache.set(topicKey(name), { videos, at: Date.now() }); return videos; })
+        .finally(() => topicSearches.delete(k)));
+    }
+    return topicSearches.get(k);
+  }
+  /** Old results, whatever their age (used while a fresh search runs). */
+  const topicResults = (name) => cache.get(topicKey(name), 7 * DAY)?.videos || [];
+  function refreshTopics(accountId) {
+    if (!topicsAllowed()) return false;
+    let started = false;
+    for (const t of q.topics.all(accountId)) {
+      if (cache.get(topicKey(t.name), DISCOVER_EVERY_MS) || topicSearches.has(t.name.toLowerCase())) continue;
+      started = true;
+      searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
+    }
+    return started;
+  }
+  /** "Sirens" also matches "siren" in a title. */
+  const topicMatcher = (name) => {
+    const stem = name.toLowerCase().replace(/(es|s)$/, "");
+    return (title) => String(title || "").toLowerCase().includes(stem.length >= 3 ? stem : name.toLowerCase());
   };
 
   /** Everything known about one person's taste, from this server only. */
@@ -96,7 +140,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     }
     // A word only counts once it shows up in more than one thing you liked or watched.
     for (const [t, v] of terms) if (v < 1.2) terms.delete(t);
-    return { affinity, terms, seen, likes, subs, feedback, tiredOf, recent };
+    const followed = topicsAllowed() ? q.topics.all(accountId).map((t) => ({ name: t.name, matches: topicMatcher(t.name) })) : [];
+    return { affinity, terms, seen, likes, subs, feedback, tiredOf, recent, followed };
   }
 
   // ---- candidates ----
@@ -110,6 +155,13 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     }
     for (const r of q.listed.all()) {
       if (!out.has(r.id)) out.set(r.id, { id: r.id, title: r.title, duration: r.duration, channelId: r.channel_id, channel: r.channel, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: r.first_seen });
+    }
+    if (topicsAllowed()) {
+      for (const t of q.topics.all(accountId)) {
+        for (const r of topicResults(t.name)) {
+          if (!out.has(r.id) && VIDEO_ID.test(r.id)) out.set(r.id, { ...r, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: null, found: true, followed: t.name });
+        }
+      }
     }
     for (const r of cache.get(`recs:found:${accountId}`, 7 * DAY)?.videos || []) {
       if (!out.has(r.id) && VIDEO_ID.test(r.id)) out.set(r.id, { ...r, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: null, found: true });
@@ -162,7 +214,9 @@ function createRecommender({ db, config, cache, library, settings, log }) {
 
   function score(c, s, now) {
     const aff = s.affinity.get(c.channelId) || 0;
+    const followed = c.followed || s.followed.find((t) => t.matches(c.title))?.name || null;
     const parts = {
+      followed: followed ? W.followed : 0,
       affinity: aff > 0 ? W.affinity * saturate(aff, 2) : W.affinity * Math.max(-1, aff / 2),
       subscription: s.subs.has(c.channelId) ? W.subscription : 0,
       like: W.like * saturate(s.likes.get(c.channelId) || 0, 1),
@@ -186,11 +240,13 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     const lead = Object.entries(parts).filter(([k]) => k !== "ready").sort((a, b) => b[1] - a[1])[0];
     const reason = !lead || lead[1] <= 0.05
       ? (c.found && c.query ? `Like videos you’ve watched` : c.inLibrary ? "On your server" : `New from ${c.channel}`)
+      : lead[0] === "followed" ? `Because you follow “${followed}”`
       : lead[0] === "subscription" ? `From ${c.channel}, which you subscribe to`
       : lead[0] === "affinity" || lead[0] === "like" ? `Because you watch ${c.channel}`
       : lead[0] === "interest" ? `Because you watch videos about “${best}”`
       : `New from ${c.channel}`;
-    return { ...c, score: total, known, reason, topic: lead && lead[0] === "interest" && lead[1] > 0.05 ? best : c.query || null };
+    const topic = lead && lead[0] === "followed" ? followed : lead && lead[0] === "interest" && lead[1] > 0.05 ? best : c.query || null;
+    return { ...c, score: total, known, reason, topic };
   }
 
   /** The ranked list for one person. */
@@ -202,6 +258,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
 
   /** A candidate may be shown if any of the places it comes from is allowed. */
   function allowed(c, s, allow) {
+    if (c.followed) return true;
     if (allow.server && (c.inLibrary || !c.found)) return true;
     if (allow.subscribed && s.subs.has(c.channelId)) return true;
     if (allow.watched && ((s.affinity.get(c.channelId) || 0) > 0 || s.likes.has(c.channelId) || (c.found && !c.query))) return true;
@@ -212,7 +269,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
   function recommend(accountId, { limit = 24, now = Date.now() } = {}) {
     const s = signals(accountId, now);
     const allow = sources(accountId);
-    const refreshing = discover(accountId, s, allow);
+    const refreshing = discover(accountId, s, allow) | refreshTopics(accountId);
     const pool = candidates(accountId)
       .filter((c) => allowed(c, s, allow))
       .filter((c) => !s.seen.has(c.id))
@@ -250,8 +307,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       if (fresh) picked.splice(4, 1, { ...fresh, reason: "Something different" });
     }
     return {
-      videos: picked.map(({ score: _s, known: _k, at: _a, found: _f, query: _q, topic: _t, ...v }) => ({ ...v, recommended: true })),
-      refreshing,
+      videos: picked.map(({ score: _s, known: _k, at: _a, found: _f, query: _q, topic: _t, followed: _fo, ...v }) => ({ ...v, recommended: true })),
+      refreshing: Boolean(refreshing),
     };
   }
 
@@ -269,6 +326,33 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       return p.recommendations && settings.get("recsEnabled", true) ? AMOUNTS[p.recsInAll] ?? AMOUNTS.some : 0;
     },
     enabled: (accountId) => settings.get("recsEnabled", true) && prefs.get(accountId).recommendations,
+    topics: (accountId) => q.topics.all(accountId).map((t) => ({ id: t.id, name: t.name, ready: Boolean(cache.get(topicKey(t.name), 7 * DAY)) })),
+    addTopic(accountId, raw) {
+      const name = String(raw ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
+      if (name.length < 2 || name.length > 60) throw new H.HttpError(400, "A topic is 2 to 60 characters, like “Tornado sirens”.");
+      if (!topicsAllowed()) throw new H.HttpError(403, "An admin has turned topic searches off on this server.");
+      if (q.topics.all(accountId).length >= MAX_TOPICS) throw new H.HttpError(400, `You can follow up to ${MAX_TOPICS} topics.`);
+      q.addTopic.run(accountId, name, Date.now());
+      const t = q.topicByName.get(accountId, name);
+      searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
+      return { id: t.id, name: t.name };
+    },
+    removeTopic: (accountId, id) => q.dropTopic.run(Number(id), accountId).changes > 0,
+    /** A topic's videos, for its tab on Home: waits for the search the first time. */
+    async topicVideos(accountId, id) {
+      const t = q.topic.get(Number(id), accountId);
+      if (!t) throw new H.HttpError(404, "You don’t follow that topic.");
+      if (!topicsAllowed()) throw new H.HttpError(403, "An admin has turned topic searches off on this server.");
+      let list = topicResults(t.name);
+      const fresh = cache.get(topicKey(t.name), DISCOVER_EVERY_MS);
+      if (!list.length) {
+        try { list = await searchTopic(t.name); } catch (err) { throw new H.HttpError(502, `Couldn’t search YouTube for “${t.name}”: ${err.message}`); }
+      } else if (!fresh) searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
+      const s = signals(accountId);
+      const videos = list.filter((v) => VIDEO_ID.test(v.id) && !s.seen.has(v.id) && !s.feedback.get(v.id)?.hidden)
+        .map((v) => ({ ...v, inLibrary: library.has?.(v.id) ?? false, thumb: library.has?.(v.id) ? `/media/thumb/${v.id}` : `/media/yt-thumb/${v.id}`, recommended: true, reason: `Because you follow “${t.name}”` }));
+      return { topic: { id: t.id, name: t.name }, videos };
+    },
     serverSettings: () => ({ enabled: settings.get("recsEnabled", true), topics: settings.get("recsTopics", true) }),
   };
 }
@@ -285,6 +369,20 @@ function registerRecommendations({ router, recommender, signedIn }) {
     if (url.searchParams.get("count") === "1") recommender.shown(a.id, r.videos);
     return { ...r, inAll: recommender.amountInAll(a.id) };
   });
+  router.get("/api/topics", (req) => {
+    const a = signedIn(req);
+    return { topics: recommender.topics(a.id), searchable: recommender.serverSettings().topics && recommender.serverSettings().enabled };
+  });
+  router.post("/api/topics", async (req) => {
+    const a = signedIn(req);
+    return { topic: recommender.addTopic(a.id, (await H.readJson(req)).name) };
+  });
+  router.delete("/api/topics/:id", (req) => {
+    const a = signedIn(req);
+    if (!recommender.removeTopic(a.id, req.params.id)) throw new H.HttpError(404, "You don’t follow that topic.");
+    return { ok: true };
+  });
+  router.get("/api/topics/:id/videos", async (req) => recommender.topicVideos(signedIn(req).id, req.params.id));
   router.post("/api/recommendations/:id/not-interested", async (req) => {
     const a = signedIn(req);
     if (!VIDEO_ID.test(req.params.id)) throw new H.HttpError(404, "Not found.");

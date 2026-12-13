@@ -64,7 +64,7 @@ export async function queueView() {
     historyHead.replaceChildren(h("h2", null, `History · ${q.history.length}`),
       isAdmin ? h("div", { class: "toolbar" },
         failed ? h("button", { class: "btn", onClick: act(() => api("POST", "/api/downloads/retry-failed", {})) }, `Retry failed (${failed})`) : null,
-        q.history.length ? h("button", { class: "btn", onClick: act(() => api("POST", "/api/downloads/clear", { what: "history" })) }, "Clear") : null) : null);
+        q.history.length ? h("button", { class: "btn", onClick: act(() => api("POST", "/api/downloads/clear", { what: "history" })) }, "Clear") : null) : "");
     history.replaceChildren(...q.history.map((x) => row(x, [
       x.status === "failed" ? h("button", { class: "btn", onClick: act(() => api("POST", `/api/downloads/${x.id}/retry`, {})) }, "Retry") : null,
       x.status === "done" && x.videoId ? h("a", { class: "btn", href: `/watch/${x.videoId}` }, "Watch") : null,

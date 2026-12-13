@@ -93,3 +93,35 @@ test("recommendations come from this server's signals, and learn from feedback",
   assert.deepEqual(await recs(), { videos: [], off: true, inAll: 0, byAdmin: true });
   assert.equal((await s.call("PUT", "/api/preferences", { recsInAll: "lots" })).status, 400);
 });
+
+test("followed topics search YouTube, lead the suggestions and can be removed", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  assert.equal((await s.call("POST", "/api/topics", { name: "x" })).status, 400);
+  const { topic } = (await s.call("POST", "/api/topics", { name: "  Sirens " })).body;
+  assert.equal(topic.name, "Sirens");
+  assert.equal((await s.call("POST", "/api/topics", { name: "sirens" })).body.topic.id, topic.id, "no duplicates");
+
+  const page = (await s.call("GET", `/api/topics/${topic.id}/videos`)).body;
+  assert.deepEqual(page.videos.map((v) => [v.id, v.title, v.reason]), [
+    ["searchRes01", "Result for Sirens", "Because you follow “Sirens”"],
+    ["searchRes02", "Another result", "Because you follow “Sirens”"],
+  ]);
+  const recs = (await s.call("GET", "/api/recommendations")).body.videos;
+  assert.equal(recs[0].reason, "Because you follow “Sirens”");
+  assert.deepEqual((await s.call("GET", "/api/topics")).body, { topics: [{ id: topic.id, name: "Sirens", ready: true }], searchable: true });
+
+  // Still followed when its source switch is off: a topic is an explicit choice.
+  await s.call("PUT", "/api/preferences", { recsSources: { topics: false, subscribed: false, watched: false, server: false } });
+  assert.ok((await s.call("GET", "/api/recommendations")).body.videos.some((v) => v.id === "searchRes01"));
+
+  // Admins can stop all topic searches.
+  await s.call("PUT", "/api/settings", { recsTopics: false });
+  assert.equal((await s.call("POST", "/api/topics", { name: "Trains" })).status, 403);
+  assert.equal((await s.call("GET", "/api/recommendations")).body.videos.length, 0);
+  await s.call("PUT", "/api/settings", { recsTopics: true });
+
+  assert.equal((await s.call("DELETE", `/api/topics/${topic.id}`)).status, 200);
+  assert.equal((await s.call("GET", `/api/topics/${topic.id}/videos`)).status, 404);
+  assert.deepEqual((await s.call("GET", "/api/topics")).body.topics, []);
+});

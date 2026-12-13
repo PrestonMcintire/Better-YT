@@ -447,3 +447,15 @@ kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px 
 .sub-rows[hidden] { display: none; }
 .small-heading { margin: 4px 0 -4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
 .switch:disabled { opacity: .4; cursor: not-allowed; }
+.chip.topic .hash { color: var(--muted); margin-right: 2px; }
+.chip.topic.on .hash { color: inherit; opacity: .6; }
+.chip.add { display: inline-flex; align-items: center; gap: 4px; background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+.chip.add:hover { color: var(--text); border-color: var(--muted); }
+.topic-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
+.topic-head h2 { margin: 0; font-size: 18px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.topics-row { align-items: flex-start; }
+.topic-edit { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; max-width: 420px; }
+.topic-list { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.topic-pill { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border-radius: 14px; background: var(--raised); font-size: 13px; }
+.icon-btn.tiny { width: 24px; height: 24px; }

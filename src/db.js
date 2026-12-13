@@ -247,6 +247,19 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    id: 10,
+    name: "topics",
+    sql: `
+      CREATE TABLE topics (
+        id         INTEGER PRIMARY KEY,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX topics_name ON topics(account_id, name COLLATE NOCASE);
+    `,
+  },
 ];
 
 function open(file) {

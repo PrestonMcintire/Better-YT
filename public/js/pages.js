@@ -1,5 +1,5 @@
 /* Home, search, subscriptions, channel pages, and adding from a link. */
-import { h, icon, api, app, busy, every, onPageEnd, duration, emptyState, chips, toast } from "./ui.js";
+import { h, icon, api, app, busy, every, onPageEnd, duration, emptyState, chips, toast, dialog } from "./ui.js";
 import { videoCard, channelChip } from "./cards.js";
 import { clipCard } from "./clips.js";
 
@@ -84,10 +84,13 @@ function hero(list) {
 }
 
 export async function homeView() {
-  const [{ videos }, recs] = await Promise.all([
+  const [{ videos }, recs, followed] = await Promise.all([
     api("GET", "/api/library"),
     api("GET", "/api/recommendations?limit=30&count=1").catch(() => ({ videos: [], off: true, inAll: 0 })),
+    api("GET", "/api/topics").catch(() => ({ topics: [], searchable: false })),
   ]);
+  let topics = recs.off || !followed.searchable ? [] : followed.topics;
+  const topicVideos = new Map();
   let suggested = recs.videos;
   if (!videos.length && !suggested.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video, or open a channel to subscribe.");
   const inProgress = videos.filter(unfinished).sort((a, b) => b.progress.at - a.progress.at).slice(0, 10);
@@ -97,13 +100,16 @@ export async function homeView() {
   const bar = h("div");
 
   // "Not interested" takes a video out of the recommendations, with an undo.
+  const hiddenIds = new Set();
   const notInterested = (v) => (item) => item("Not interested", "close", async () => {
     await api("POST", `/api/recommendations/${v.id}/not-interested`, { channelId: v.channelId });
+    hiddenIds.add(v.id);
     suggested = suggested.filter((x) => x.id !== v.id);
     draw();
     toast("You won’t see that one again", { label: "Undo", run: async () => {
       await api("POST", `/api/recommendations/${v.id}/not-interested`, { undo: true });
-      suggested = [...suggested, v];
+      hiddenIds.delete(v.id);
+      if (!filter?.topic) suggested = [...suggested, v];
       draw();
     } });
   });
@@ -122,8 +128,50 @@ export async function homeView() {
     return [...out, ...extra.slice(i)];
   }
 
+  // ---- topics: a tab each, and a way to add one ----
+  async function addTopic() {
+    const input = h("input", { class: "input", placeholder: "Sirens, trains, woodworking…", maxlength: 60, "aria-label": "Topic" });
+    const ok = await dialog("Follow a topic", h("div", { class: "stack" },
+      h("p", { class: "muted" }, "Better-YT searches YouTube for it and suggests what it finds, with its own tab here. Refreshed every 4 hours."), input),
+      [{ label: "Cancel", value: false }, { label: "Follow", value: true, primary: true }]);
+    if (!ok || !input.value.trim()) return;
+    try {
+      const { topic } = await api("POST", "/api/topics", { name: input.value });
+      if (!topics.some((t) => t.id === topic.id)) topics = [...topics, topic];
+      filter = { topic };
+      draw();
+    } catch (err) { toast(err.message); }
+  }
+  async function drawTopic(topic) {
+    const stop = h("button", { class: "btn slim" }, "Stop following");
+    stop.addEventListener("click", async () => {
+      await api("DELETE", `/api/topics/${topic.id}`).catch((err) => toast(err.message));
+      topics = topics.filter((t) => t.id !== topic.id);
+      filter = "For you";
+      draw();
+    });
+    const head = h("div", { class: "topic-head" }, h("h2", null, topic.name), h("span", { class: "mono" }), h("span", { class: "spacer" }), stop);
+    grid.replaceChildren(h("p", { class: "muted" }, `Searching YouTube for “${topic.name}”…`));
+    try {
+      if (!topicVideos.has(topic.id)) topicVideos.set(topic.id, (await api("GET", `/api/topics/${topic.id}/videos`)).videos);
+      if (filter?.topic?.id !== topic.id) return;
+      const list = topicVideos.get(topic.id).filter((v) => !hiddenIds.has(v.id));
+      head.children[1].textContent = `${list.length} video${list.length === 1 ? "" : "s"}`;
+      grid.replaceChildren(head, ...(list.length ? list.map((v) => card(v)) : [h("p", { class: "muted" }, "Nothing new for this topic right now.")]));
+    } catch (err) {
+      grid.replaceChildren(head, h("p", { class: "error" }, err.message));
+    }
+  }
+
   function draw() {
-    bar.replaceChildren(chips(Object.keys(FILTERS), filter, (f) => { filter = f; draw(); }));
+    const filterChip = (name) => h("button", { class: `chip${filter === name ? " on" : ""}`, "aria-pressed": String(filter === name), onClick: () => { filter = name; draw(); } }, name);
+    const topicChip = (t) => {
+      const on = filter?.topic?.id === t.id;
+      return h("button", { class: `chip topic${on ? " on" : ""}`, "aria-pressed": String(on), title: `Videos about “${t.name}”`, onClick: () => { filter = { topic: t }; draw(); } }, h("span", { class: "hash" }, "#"), t.name);
+    };
+    const add = !recs.off && followed.searchable ? h("button", { class: "chip add", title: "Follow a topic", onClick: addTopic }, icon("plus", 16), "Topic") : null;
+    bar.replaceChildren(h("div", { class: "chips", role: "group", "aria-label": "Filter" }, Object.keys(FILTERS).map(filterChip), topics.map(topicChip), add));
+    if (filter?.topic) { drawTopic(filter.topic); return; }
     if (filter === "For you") {
       grid.replaceChildren(...(suggested.length ? suggested.map((v) => card(v, true))
         : [h("p", { class: "muted" }, recs.refreshing ? "Looking for videos you might like… check back in a minute." : "Watch, like or subscribe to a few things and suggestions will show up here.")]));

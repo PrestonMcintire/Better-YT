@@ -21,6 +21,8 @@ const { createImporter, registerImport } = require("./importer");
 const { registerSso } = require("./sso");
 const { createSnapshots, createExporter, registerBackup } = require("./backup");
 const { registerUpdates } = require("./updates");
+const { createCleanup, registerCleanup } = require("./cleanup");
+const { createYtdlpInstaller, registerYtdlp } = require("./ytdlp-install");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
@@ -33,7 +35,9 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   const router = H.createRouter();
   const failures = new Map();
   const library = createLibrary({ db, config });
-  const downloads = createDownloads({ db, config, library, log, sleep });
+  let cleanup = null;
+  const downloads = createDownloads({ db, config, library, log, sleep, onFiled: () => cleanup?.run() });
+  cleanup = createCleanup({ db, library, settings, log, auto: autoCheck });
   const channels = createChannels({ db, config, library, downloads, log, autoCheck, pauseMs: autoCheck ? 3000 : 0 });
 
   function signedIn(req) {
@@ -251,7 +255,10 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     return req.method === "HEAD" ? res.end() : fs.createReadStream(file).pipe(res);
   }
 
-  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log });
+  const mediaFile = registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log, onWatched: (id) => cleanup.touched(id) });
+  registerCleanup({ router, cleanup, admin });
+  const installer = createYtdlpInstaller({ config, settings, log, autoCheck });
+  registerYtdlp({ router, config, settings, installer, admin });
 
   const lists = registerLists({ router, db, config, library, downloads, signedIn, canDownload });
   const importer = createImporter({ db, config, library, settings, accounts, log, sleep });
@@ -311,9 +318,11 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     }
   }
 
-  handle.close = () => (channels.close(), downloads.close(), snapshots.close(), updates.close());
+  handle.close = () => (channels.close(), downloads.close(), snapshots.close(), updates.close(), cleanup.close(), installer.close());
   handle.channels = channels;
   handle.importer = importer;
+  handle.cleanup = cleanup;
+  handle.installer = installer;
   return handle;
 }
 

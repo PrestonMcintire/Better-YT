@@ -34,9 +34,14 @@ function formatArgs(quality) {
 let proxy = "";
 const setProxy = (url) => { proxy = url || ""; };
 
+/** Where the admin's YouTube cookies.txt is kept, if uploaded. */
+const cookiesPath = (config) => path.join(config.dataDir, "secrets", "cookies.txt");
+
 function commonArgs(config) {
+  const cookies = cookiesPath(config);
   return [
     ...(proxy ? ["--proxy", proxy] : []),
+    ...(fs.existsSync(cookies) ? ["--cookies", cookies] : []),
     "--ignore-config",
     "--no-color",
     "--cache-dir", path.join(config.dataDir, "cache", "yt-dlp"),
@@ -159,4 +164,4 @@ async function videoInfo(config, id) {
   return JSON.parse(out);
 }
 
-module.exports = { videoInfo, setProxy, commonArgs, NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };
+module.exports = { cookiesPath, videoInfo, setProxy, commonArgs, NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };

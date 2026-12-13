@@ -198,6 +198,13 @@ const MIGRATIONS = [
       ALTER TABLE accounts ADD COLUMN recovery_key_hash TEXT;
     `,
   },
+  {
+    id: 7,
+    name: "pending deletion",
+    sql: `
+      ALTER TABLE videos ADD COLUMN pending_delete_at INTEGER;
+    `,
+  },
 ];
 
 function open(file) {

@@ -26,6 +26,7 @@ function load(env = process.env) {
     sponsorblockUrl: env.SPONSORBLOCK_URL || "https://sponsor.ajay.app",
     updateRepo: /^[\w.-]+\/[\w.-]+$/.test(env.BETTER_YT_REPO || "") ? env.BETTER_YT_REPO : "PrestonMcintire/better-yt-2.0",
     updateToken: env.BETTER_YT_UPDATE_TOKEN || null,
+    ytdlpReleasesApi: env.YTDLP_RELEASES_API || "https://api.github.com",
   };
 }
 

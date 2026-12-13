@@ -11,7 +11,7 @@ const { settings: createSettings, transaction } = require("./db");
 
 const HISTORY_LIMIT = 200;
 
-function createDownloads({ db, config, library, log = console.log, sleep }) {
+function createDownloads({ db, config, library, log = console.log, sleep, onFiled = () => {} }) {
   const settings = createSettings(db);
   const wait = sleep || ((ms, signal) => new Promise((resolve) => {
     const t = setTimeout(resolve, ms);
@@ -106,6 +106,7 @@ function createDownloads({ db, config, library, log = console.log, sleep }) {
       }
       const { video, existed } = library.addDownloaded({ dir, storage: item.storage, addedBy: item.added_by });
       q.finish.run("done", existed ? "Already in your library." : null, 1, video.title, Date.now(), item.id);
+      try { onFiled(video); } catch (err) { log(`[download] after filing: ${err.message}`); }
       log(`[download] ${existed ? "skipped (already in library)" : "saved"} ${video.id} ${video.title}`);
     } catch (err) {
       if (err.cancelled && (stopped || job.requeue)) {

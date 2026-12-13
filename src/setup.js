@@ -91,7 +91,7 @@ async function systemChecks(config) {
     mediaFree: media.ok ? gb(media.freeBytes) : null,
     checks: [
       { id: "ffmpeg", name: "Video converter (ffmpeg)", ok: !!ffmpeg, required: true, detail: ffmpeg ? "found" : "not found" },
-      { id: "ytdlp", name: "Video downloader (yt-dlp)", ok: !!ytdlp, required: false, detail: ytdlp ? `version ${ytdlp}` : "installed automatically later" },
+      { id: "ytdlp", name: "Video downloader (yt-dlp)", ok: !!ytdlp, required: false, detail: ytdlp ? `version ${ytdlp}` : "installed automatically after setup" },
       { id: "data", name: "Data folder", ok: data.ok, required: true, detail: data.ok ? "writable" : `can't write (${data.error})` },
       { id: "media", name: "Media folder", ok: media.ok, required: true, detail: media.ok ? `writable, ${gb(media.freeBytes)}` : `can't write (${media.error})` },
       { id: "internet", name: "Internet and YouTube", ok: online !== false, required: false, detail: online === null ? "skipped" : online ? "reachable" : "not reachable" },

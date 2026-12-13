@@ -334,6 +334,7 @@ kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px 
 .add-user { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; align-items: end; }
 .add-user .error { grid-column: 1 / -1; }
 
+.small-thumb { width: 120px; flex: none; border-radius: 8px; }
 .tag { display: inline-block; margin-left: 8px; padding: 0 7px; border-radius: 10px; background: var(--raised); color: var(--muted); font: 11px/18px var(--mono); vertical-align: middle; }
 .tag.warn { color: var(--accent); }
 .notice { padding: 10px 14px; border-radius: 10px; background: var(--raised); margin: 0; }

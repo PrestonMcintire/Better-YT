@@ -69,7 +69,7 @@ export async function preferencesView() {
 // ---------------- server settings ----------------
 
 const TABS = [["library", "Library"], ["import", "Import videos"], ["downloads", "Downloads"], ["network", "Network"], ["users", "Users"], ["signin", "Sign-in"], ["system", "System"]];
-const gb = (bytes) => (bytes == null ? "unknown" : bytes >= 1e12 ? `${(bytes / 1e12).toFixed(1)} TB` : `${(bytes / 1e9).toFixed(1)} GB`);
+const gb = (bytes) => (bytes == null ? "unknown" : bytes >= 1e12 ? `${(bytes / 1e12).toFixed(1)} TB` : bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0, bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`);
 
 export async function serverSettingsView() {
   const tab = new URLSearchParams(location.search).get("tab") || "library";
@@ -82,18 +82,20 @@ export async function serverSettingsView() {
 }
 
 const PANELS = {
-  library(s, put) {
+  async library(s, put) {
     const limit = h("select", { class: "btn", "aria-label": "Cache size limit" },
       [[50, "50 GB"], [100, "100 GB"], [200, "200 GB"], [500, "500 GB"], [null, "No limit"]].map(([v, l]) => h("option", { value: String(v), selected: s.cacheLimitGb === v }, l)));
-    limit.addEventListener("change", () => put({ cacheLimitGb: limit.value === "null" ? null : Number(limit.value) }).then(() => toast("Saved"), (e) => toast(e.message)));
-    return section("Library",
+    limit.addEventListener("change", () => put({ cacheLimitGb: limit.value === "null" ? null : Number(limit.value) })
+      .then(() => api("POST", "/api/cleanup/run", {})).then(() => app.go(location.pathname + location.search, { replace: true }), (e) => toast(e.message)));
+    return [section("Library",
       row("Media folder", "Set when Better-YT is installed.", h("span", { class: "mono" }, s.system.mediaDir)),
       row("In the library", null, h("span", { class: "mono" }, `${s.system.videos} videos · ${s.system.channels} channels · ${gb(s.system.libraryBytes)}`)),
       row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))),
-      row("Cache size limit", "For videos that can be cleaned up. Automatic cleanup arrives in a later update; Watch later and kept videos never count.", limit));
+      row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos and anything in someone’s Watch later, Liked or playlists never are.", limit)),
+      await cleanupSection()];
   },
   import: importPanel,
-  downloads(s, put) {
+  async downloads(s, put) {
     const quality = h("select", { class: "btn", "aria-label": "Download quality" }, ["1080p", "720p", "Best available"].map((q) => h("option", { selected: s.quality === q }, q)));
     quality.addEventListener("change", () => put({ quality: quality.value }).then(() => toast("Saved"), (e) => toast(e.message)));
     const comments = toggleButton(s.downloadComments, "Download comments", async (on) => {
@@ -109,10 +111,11 @@ const PANELS = {
     const err = h("span", { class: "error" });
     const saveTiming = h("button", { class: "btn" }, "Save");
     saveTiming.addEventListener("click", () => busy(saveTiming, err, async () => { await put({ queue: { delaySeconds: Number(delay.value), jitterSeconds: Number(jitter.value) } }); toast("Saved"); }));
-    return section("Downloads",
+    return [section("Downloads",
       row("Quality", "The highest quality downloaded. Lower saves space.", quality),
       row("Download comments", "Slower on popular videos. People can still hide comments in Preferences.", comments),
-      row("Wait between downloads", "Pausing keeps the pattern from looking automated.", h("div", { class: "toolbar" }, h("label", { class: "field inline" }, "Seconds", delay), h("label", { class: "field inline" }, "± random", jitter), saveTiming)), err);
+      row("Wait between downloads", "Pausing keeps the pattern from looking automated.", h("div", { class: "toolbar" }, h("label", { class: "field inline" }, "Seconds", delay), h("label", { class: "field inline" }, "± random", jitter), saveTiming)), err),
+      await ytdlpSection(), await cookiesSection()];
   },
   network(s, put) {
     const proxy = h("input", { class: "input slim wide", value: s.proxy, placeholder: "socks5://gluetun:1080", "aria-label": "Proxy address" });
@@ -506,4 +509,84 @@ function restoreSection() {
     h("div", { class: "toolbar" }, exBtn, exErr),
     h("h3", null, "Restore"), reBox,
     h("div", { class: "toolbar" }, mode, rePass), h("div", { class: "toolbar" }, reBtn, reErr));
+}
+
+// ---------------- yt-dlp, cookies, cleanup ----------------
+
+const reloadPage = () => app.go(location.pathname + location.search, { replace: true });
+
+async function ytdlpSection() {
+  const y = await api("GET", "/api/ytdlp");
+  const channel = h("select", { class: "btn", "aria-label": "yt-dlp release channel" },
+    h("option", { value: "stable", selected: y.channel === "stable" }, "Stable"), h("option", { value: "nightly", selected: y.channel === "nightly" }, "Nightly (YouTube fixes first)"));
+  channel.addEventListener("change", () => api("PUT", "/api/ytdlp/settings", { channel: channel.value }).then(() => toast("Saved"), (e) => toast(e.message)));
+  const update = h("button", { class: "btn" }, y.updating ? "Updating…" : "Update now");
+  update.disabled = y.updating;
+  const err = h("span", { class: "error" });
+  update.addEventListener("click", () => busy(update, err, async () => {
+    await api("POST", "/api/ytdlp/update", {});
+    update.textContent = "Updating…";
+    for (let i = 0; i < 120; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const st = await api("GET", "/api/ytdlp");
+      if (!st.updating) { toast(st.last?.result || "Done"); return reloadPage(); }
+    }
+  }));
+  const where = { env: "set by YTDLP_PATH", data: "installed by Better-YT", system: "found on the system" }[y.source];
+  return section("Video downloader (yt-dlp)",
+    h("p", { class: "muted" }, "YouTube changes often and yt-dlp keeps up within days, so Better-YT installs it itself and keeps it current."),
+    row("Version", y.version ? `${where} · ${y.path}` : y.checking ? "Checking…" : "Not installed yet. Better-YT installs it shortly after starting.", h("div", { class: "toolbar" }, h("span", { class: "mono" }, y.version || (y.checking ? "…" : "—")), update)),
+    err,
+    y.error ? h("p", { class: "error" }, `Last update failed: ${y.error}`) : y.last ? h("p", { class: "mono" }, y.last.result) : null,
+    y.source === "env" ? h("p", { class: "notice" }, "YTDLP_PATH is set, so that copy is used and updates installed here wait until it’s removed.") : null,
+    row("Release channel", "Try nightly when downloads fail with errors that a fresh yt-dlp fixes.", channel),
+    row("Update automatically", "Checks once a day.", toggleButton(y.autoUpdate, "Update yt-dlp automatically", (on) => api("PUT", "/api/ytdlp/settings", { autoUpdate: on }))));
+}
+
+async function cookiesSection() {
+  const c = await api("GET", "/api/cookies");
+  const upload = h("button", { class: "btn" }, c.saved ? "Replace…" : "Upload cookies.txt…");
+  const err = h("span", { class: "error" });
+  upload.addEventListener("click", () => {
+    const input = h("input", { type: "file", accept: ".txt,text/plain", hidden: true });
+    input.addEventListener("change", () => busy(upload, err, async () => {
+      const f = input.files[0];
+      input.remove();
+      if (!f) return;
+      await api("PUT", "/api/cookies", { text: await f.text() });
+      toast("Cookies saved");
+      reloadPage();
+    }));
+    document.body.append(input);
+    input.click();
+  });
+  const remove = c.saved ? h("button", { class: "btn", onClick: async () => {
+    if (await dialog("Remove the cookies?", "Downloads go back to not being signed in.", [{ label: "Cancel", value: false }, { label: "Remove", value: true, primary: true, danger: true }])) { await api("DELETE", "/api/cookies"); reloadPage(); }
+  } }, "Remove") : null;
+  return section("YouTube cookies",
+    h("p", { class: "muted" }, "When YouTube asks to “confirm you’re not a bot”, downloads need cookies from a signed-in browser. Export them as cookies.txt with an extension such as “Get cookies.txt LOCALLY”. Use a spare Google account: YouTube can limit accounts that download a lot. The file stays on the server, isn’t shown again, and isn’t part of export files."),
+    row("Cookies", c.saved ? `${c.youtube} YouTube cookie${c.youtube === 1 ? "" : "s"}, saved ${new Date(c.at).toLocaleString()}` : "None. Downloads aren’t signed in.", h("div", { class: "toolbar" }, upload, remove)),
+    err);
+}
+
+async function cleanupSection() {
+  const c = await api("GET", "/api/cleanup");
+  const used = c.limitBytes ? `${gb(c.cacheBytes)} of ${gb(c.limitBytes)}` : `${gb(c.cacheBytes)} (no limit)`;
+  const fill = h("span", { class: "fill" });
+  if (c.limitBytes) fill.style.width = `${Math.min(100, (100 * c.cacheBytes) / c.limitBytes)}%`;
+  const left = (t) => { const hrs = Math.max(0, Math.round((t - Date.now()) / 3600000)); return hrs < 1 ? "within the hour" : `in ${hrs} h`; };
+  return section("Cleanable videos",
+    row("Used", `${c.cacheVideos} cleanable video${c.cacheVideos === 1 ? "" : "s"}. Kept videos use ${gb(c.keptBytes)} and never count.`, h("span", { class: "mono" }, used)),
+    c.limitBytes ? h("span", { class: "bar" }, fill) : null,
+    h("h3", null, `Pending deletion · ${c.pending.length}`),
+    c.pending.length ? h("div", { class: "user-list" }, c.pending.map((p) => h("div", { class: "user-row" },
+      h("a", { class: "list-link", href: `/watch/${p.id}` },
+        h("span", { class: "thumb small-thumb" }, h("img", { src: p.thumb, alt: "", loading: "lazy" })),
+        h("span", { class: "row-text" }, h("span", null, p.title), h("small", null, `${p.channel} · ${gb(p.bytes)} · deleted ${left(p.deleteAt)}`))),
+      h("div", { class: "toolbar" },
+        h("button", { class: "btn", onClick: () => api("POST", `/api/cleanup/${p.id}/keep`, {}).then(reloadPage) }, "Keep"),
+        h("button", { class: "btn", onClick: async () => {
+          if (await dialog("Delete it now?", `${p.title} and its files are deleted.`, [{ label: "Cancel", value: false }, { label: "Delete", value: true, primary: true, danger: true }])) { await api("POST", `/api/cleanup/${p.id}/delete`, {}); reloadPage(); }
+        } }, "Delete now")))))
+      : h("p", { class: "muted" }, "Nothing. When the cache is over its limit, the least recently used videos show here a day before they’re deleted. Watching or keeping one saves it."));
 }

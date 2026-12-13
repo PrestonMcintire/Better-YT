@@ -25,7 +25,7 @@ function createCache(db) {
   };
 }
 
-function registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log }) {
+function registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log, onWatched = () => {} }) {
   const cache = createCache(db);
   const q = {
     list: db.prepare(`SELECT v.id, v.title, v.duration, v.upload_date, v.added_at, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel,
@@ -77,6 +77,7 @@ function registerViewing({ router, db, config, library, downloads, channels, sig
     if (pos < MIN_PROGRESS_SECONDS && !(dur > 0 && pos / dur >= COMPLETE_AT)) return { ok: true, saved: false };
     const completed = dur > 0 && pos / dur >= COMPLETE_AT ? 1 : 0;
     q.saveProgress.run(a.id, id, pos, Number.isFinite(dur) ? dur : null, completed, Date.now());
+    onWatched(id);
     return { ok: true, saved: true, completed: Boolean(completed) };
   });
 

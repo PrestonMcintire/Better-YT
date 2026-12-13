@@ -146,6 +146,24 @@ function createLibrary({ db, config }) {
     }
   }
 
+  /** Deletes a video's files (video, thumbnail, NFO, details, comments) and its row. */
+  function remove(id) {
+    const r = q.get.get(id);
+    if (!r) return false;
+    const file = abs(r.file);
+    const dir = path.dirname(file);
+    const stem = path.basename(file).replace(/\.[a-z0-9]{2,5}$/i, "");
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { /* folder already gone */ }
+    for (const n of names) {
+      if (n === path.basename(file) || n.startsWith(`${stem}.`) || n === `${stem}-thumb.jpg`) fs.rmSync(path.join(dir, n), { force: true });
+    }
+    if (r.thumb) fs.rmSync(abs(r.thumb), { force: true });
+    db.prepare("DELETE FROM videos WHERE id = ?").run(id);
+    try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch { /* not empty */ }
+    return true;
+  }
+
   function publicVideo(r) {
     return {
       id: r.id, title: r.title, channel: r.channel, channelId: r.channel_id, duration: r.duration,
@@ -170,6 +188,7 @@ function createLibrary({ db, config }) {
     },
     addDownloaded,
     addFiles,
+    remove,
   };
 }
 

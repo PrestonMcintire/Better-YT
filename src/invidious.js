@@ -15,6 +15,21 @@ const { VIDEO_ID } = require("./lib/links");
 const DETAILS_MS = 60 * 60 * 1000;
 const PASS_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges", "last-modified", "etag"];
 
+/** Says in plain words why an address couldn't be reached. */
+function explain(err, address) {
+  const code = err?.cause?.code || err?.cause?.errors?.[0]?.code || err?.code;
+  let host = address;
+  try { host = new URL(address).hostname; } catch { /* keep the address */ }
+  if (err?.name === "TimeoutError") return "No answer within 10 seconds. Check the address, and that Invidious is running.";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return `There’s no computer called “${host}” from where Better-YT runs. The name “invidious” only works when Better-YT and Invidious run in the same Docker Compose setup; otherwise use the address of the computer running Invidious, like http://192.168.1.20:3000.`;
+  }
+  if (code === "ECONNREFUSED") return `${host} answered, but nothing is listening on that port. Is Invidious running, and is the port right?`;
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return `${host} can’t be reached from where Better-YT runs.`;
+  if (/CERT|SSL|TLS/i.test(String(code))) return `${host}’s https certificate wasn’t accepted (${code}).`;
+  return err?.message === "fetch failed" ? `Couldn’t connect to ${host}${code ? ` (${code})` : ""}.` : err?.message || "It didn’t answer.";
+}
+
 function createInvidious({ settings, log, fetchImpl = fetch }) {
   const conf = () => ({ enabled: settings.get("streaming", false) === true, url: String(settings.get("invidiousUrl", "") || "").replace(/\/+$/, "") });
   const details = new Map();
@@ -84,7 +99,7 @@ function createInvidious({ settings, log, fetchImpl = fetch }) {
         upstream = await fetchImpl(target, { headers, redirect: "manual", signal: controller.signal });
       } catch (err) {
         if (controller.signal.aborted) return res.destroy();
-        throw new H.HttpError(502, "Couldn’t reach Invidious.");
+        throw new H.HttpError(502, explain(err, base().href));
       }
       if (upstream.status < 300 || upstream.status >= 400) break;
       const next = upstream.headers.get("location");
@@ -107,7 +122,12 @@ function createInvidious({ settings, log, fetchImpl = fetch }) {
   /** For the Test button: is the instance reachable and able to read a video? */
   async function test(url) {
     const u = new URL(String(url).replace(/\/+$/, ""));
-    const stats = await getJson(new URL("/api/v1/stats", u), 10000);
+    let stats;
+    try {
+      stats = await getJson(new URL("/api/v1/stats", u), 10000);
+    } catch (err) {
+      throw new Error(explain(err, u.href));
+    }
     return { version: stats.software?.version || null, name: stats.software?.name || "invidious" };
   }
 
@@ -149,9 +169,9 @@ function registerInvidious({ router, settings, invidious, signedIn, admin, log }
     try {
       return { ok: true, ...(await invidious.test(url || invidious.conf().url)) };
     } catch (err) {
-      return { ok: false, error: err.name === "TimeoutError" ? "No answer within 10 seconds." : err.message };
+      return { ok: false, error: err.message };
     }
   });
 }
 
-module.exports = { createInvidious, registerInvidious };
+module.exports = { createInvidious, registerInvidious, explain };

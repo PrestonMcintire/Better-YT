@@ -87,6 +87,8 @@ Plays videos that aren't on your server straight away, without downloading them,
 
 3. In Server settings → Network, enter `http://invidious:3000`, press Test, then turn streaming on.
 
+If streaming never starts and `docker compose logs companion` shows "Failed to validate PO token" with status 403, YouTube is refusing the companion from your address. Invidious's advice: keep the images up to date (`docker compose --profile streaming pull`), change your public IP, or set `INVIDIOUS_PROXY` in `.env` to a proxy such as Gluetun. Better-YT keeps working meanwhile: videos are downloaded instead.
+
 Streams are single files that browsers play directly, usually 360p and sometimes 720p; press Download on the video page for full quality. If streaming fails for a video, the page offers the download instead. Not yet tried against a real Invidious.
 
 ## Testing the layout in Jellyfin or Plex

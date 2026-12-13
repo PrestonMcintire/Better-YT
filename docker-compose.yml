@@ -7,7 +7,6 @@
 services:
   better-yt:
     build: .
-    container_name: better-yt
     restart: unless-stopped
     ports:
       - "${BETTER_YT_PORT:-3847}:3847"
@@ -56,6 +55,9 @@ services:
     restart: unless-stopped
     environment:
       SERVER_SECRET_KEY: "${INVIDIOUS_COMPANION_KEY:-}"
+      # If YouTube refuses the companion (it blocks some IP addresses), send it
+      # through a proxy such as Gluetun, e.g. INVIDIOUS_PROXY=http://gluetun:8888
+      PROXY: "${INVIDIOUS_PROXY:-}"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

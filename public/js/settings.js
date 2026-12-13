@@ -610,7 +610,7 @@ async function streamingSection() {
     h("p", { class: "muted" }, "Play videos that aren’t on your server straight away, without downloading them. It needs your own Invidious with invidious-companion; start them with the “streaming” profile in docker-compose.yml (see the README). Better-YT only talks to this address. Streams are usually 360p, sometimes 720p; download a video for full quality. If streaming fails, the video page offers the download instead."),
     row("Invidious address", "As Better-YT reaches it. In the same Docker Compose file this is http://invidious:3000.", h("div", { class: "toolbar" }, url, test, save)),
     result, err,
-    row("Stream videos that aren’t downloaded", c.url ? "Turn off to always download first." : "Enter and save the address first.",
+    row("Stream videos that aren’t downloaded", "Needs the address above. Turn off to always download first.",
       toggleButton(c.enabled, "Stream videos that aren’t downloaded", async (on) => {
         await api("PUT", "/api/invidious", { url: url.value, enabled: on });
       })));

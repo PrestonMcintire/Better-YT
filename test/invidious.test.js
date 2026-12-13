@@ -2,6 +2,14 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const { start } = require("./helpers");
+const { explain } = require("../src/invidious");
+
+test("unreachable addresses are explained in plain words", () => {
+  const err = (code) => Object.assign(new TypeError("fetch failed"), { cause: { code } });
+  assert.match(explain(err("ENOTFOUND"), "http://invidious:3000"), /no computer called “invidious”.*same Docker Compose/);
+  assert.match(explain(err("ECONNREFUSED"), "http://10.0.0.5:3000"), /10\.0\.0\.5 answered, but nothing is listening/);
+  assert.match(explain(Object.assign(new Error("x"), { name: "TimeoutError" }), "http://a"), /10 seconds/);
+});
 
 /** A stand-in Invidious: details, a redirect, and a stream that honours Range. */
 async function fakeInvidious() {
@@ -50,6 +58,8 @@ test("streaming through Invidious: off by default, then plays with seeking", asy
 
   assert.deepEqual((await s.call("POST", "/api/invidious/test", { url: inv.url })).body, { ok: true, version: "2.2026.1", name: "invidious" });
   assert.equal((await s.call("POST", "/api/invidious/test", { url: "http://127.0.0.1:9" })).body.ok, false);
+  const closed = (await s.call("POST", "/api/invidious/test", { url: "http://127.0.0.1:3999" })).body;
+  assert.match(closed.error, /nothing is listening/);
   await s.call("PUT", "/api/invidious", { url: `${inv.url}/`, enabled: true });
 
   const st = (await s.call("GET", "/api/stream/BenchLab009")).body;

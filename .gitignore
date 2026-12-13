@@ -1,0 +1,8 @@
+node_modules/
+sample-library/
+data/
+media/
+.env
+.DS_Store
+*.log
+.claude/

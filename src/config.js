@@ -1,0 +1,27 @@
+/**
+ * Deployment facts, read once from the environment. Preferences live in the
+ * database instead; this file only says where things are.
+ */
+const path = require("node:path");
+const { version } = require("../package.json");
+
+const root = path.resolve(__dirname, "..");
+
+function load(env = process.env) {
+  const dataDir = path.resolve(env.BETTER_YT_DATA_DIR || path.join(root, "data"));
+  return {
+    version,
+    host: env.HOST || "127.0.0.1",
+    port: Number(env.PORT) || 3847,
+    dataDir,
+    mediaDir: path.resolve(env.BETTER_YT_MEDIA_DIR || path.join(root, "media")),
+    dbFile: path.join(dataDir, "better-yt.db"),
+    publicDir: path.join(root, "public"),
+    /** Only trust X-Forwarded-Proto when a reverse proxy is known to set it. */
+    trustProxy: env.TRUST_PROXY === "1",
+    /** Skip the internet check in tests and offline development. */
+    offline: env.BETTER_YT_OFFLINE === "1",
+  };
+}
+
+module.exports = { load };

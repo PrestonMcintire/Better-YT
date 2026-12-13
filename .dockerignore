@@ -1,0 +1,9 @@
+.git
+node_modules
+data
+media
+sample-library
+test
+scripts
+.env
+*.md

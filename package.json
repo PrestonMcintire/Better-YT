@@ -1,0 +1,14 @@
+{
+  "name": "better-yt",
+  "version": "2.0.0-dev",
+  "private": true,
+  "description": "Self-hosted YouTube library: download, organise and watch videos on your own server.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "sample": "node scripts/make-sample-library.js sample-library"
+  }
+}

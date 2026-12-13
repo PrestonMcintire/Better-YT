@@ -1,0 +1,40 @@
+# Better-YT 2.0 build plan
+
+Design mockup: https://claude.ai/artifact/NeeyL8ypv2Pbd2XmFA1xd6 (source of truth for screens).
+Old app: `../Projects/Better-YT`. It is read from and copied, never changed.
+
+## Rules
+
+- Node and plain JavaScript. One SQLite database. Media folders are the master copy of the library.
+- Reuse proven old modules (yt-dlp options, cookies, SponsorBlock, ffmpeg, safe file handling, accounts/OIDC, download queue, import). Do not copy `server.js`; write small route files.
+- One video card, one settings row, one list component.
+- Every milestone ends with something you can run and try, with tests passing.
+
+## Milestones
+
+| # | Build | Done when |
+|---|---|---|
+| 0 | Sample library in the TV-show layout; git repository; project skeleton | Jellyfin or Plex shows titles, thumbnails and order correctly |
+| 1 | Database and migrations, accounts, first-run setup, Docker Compose, app shell (header, sidebar, account menu) | A fresh install reaches Home signed in as admin |
+| 2 | Downloading: links, queue page, folder layout with NFO files | A pasted link downloads and appears in the library |
+| 3 | Home with hero, video page, search, subscriptions and channel pages | You can use it daily to find and watch videos |
+| 4 | Playlists, Watch later, Liked, play queue, SponsorBlock, comments, bell, preferences and server settings | Version 1 features complete |
+| 5 | Import page, and moving your old library and data (copy, verify, keep originals) | Your real library is in 2.0 and counts match |
+| 6 | Backup and restore, export/import, single sign-on, updates from tagged releases | **Version 1.0** released |
+
+## Progress
+
+- **0** done, except the Jellyfin/Plex check (see Still open).
+- **1** done and tried in a browser, except the Docker image, which hasn't been built yet: Docker Desktop on the dev Mac reported an internal error. Sidebar drag-to-reorder moves to milestone 4 with preferences.
+
+## After version 1
+
+Clip editor, Invidious streaming (trial it on the server first), richer recommendations and Google Takeout import, phone layouts for the remaining screens, one-line installer when the repository goes public.
+
+## Still open
+
+- Jellyfin/Plex check of `sample-library/` skipped for now. Run it before your real library is moved over (milestone 5); the layout code is in one place, so changing it until then is cheap.
+
+- Pending deletion: grace period with a page, or delete cleanable videos straight away?
+- Recommendations from the YouTube home feed via cookies: yes or no?
+- Ready-made video player library, or keep a custom one? Decide before milestone 3.

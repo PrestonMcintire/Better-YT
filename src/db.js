@@ -1,0 +1,103 @@
+/**
+ * The one SQLite database: accounts, sessions, settings, and later every
+ * per-account list. Media files stay the master copy of the library itself.
+ *
+ * Migrations run in order, once each, inside a transaction. Never edit a
+ * shipped migration; add a new one.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+
+const MIGRATIONS = [
+  {
+    id: 1,
+    name: "accounts, sessions and settings",
+    sql: `
+      CREATE TABLE accounts (
+        id            INTEGER PRIMARY KEY,
+        name          TEXT NOT NULL,
+        email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT,
+        role          TEXT NOT NULL CHECK (role IN ('admin', 'member', 'guest')),
+        status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'disabled')),
+        sso_issuer    TEXT,
+        sso_subject   TEXT,
+        created_at    INTEGER NOT NULL,
+        last_login_at INTEGER,
+        UNIQUE (sso_issuer, sso_subject)
+      );
+      CREATE TABLE sessions (
+        token_hash  TEXT PRIMARY KEY,
+        account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL
+      );
+      CREATE INDEX sessions_account ON sessions(account_id);
+      CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE preferences (
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        key        TEXT NOT NULL,
+        value      TEXT NOT NULL,
+        PRIMARY KEY (account_id, key)
+      );
+    `,
+  },
+];
+
+function open(file) {
+  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
+  migrate(db);
+  return db;
+}
+
+function migrate(db) {
+  db.exec("CREATE TABLE IF NOT EXISTS migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)");
+  const done = new Set(db.prepare("SELECT id FROM migrations").all().map((r) => r.id));
+  for (const m of MIGRATIONS) {
+    if (done.has(m.id)) continue;
+    transaction(db, () => {
+      db.exec(m.sql);
+      db.prepare("INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)").run(m.id, m.name, Date.now());
+    });
+  }
+}
+
+function transaction(db, fn) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+/** Server-wide settings, stored as JSON per key. */
+function settings(db) {
+  const get = db.prepare("SELECT value FROM settings WHERE key = ?");
+  const put = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+  const del = db.prepare("DELETE FROM settings WHERE key = ?");
+  return {
+    get(key, fallback = null) {
+      const row = get.get(key);
+      return row ? JSON.parse(row.value) : fallback;
+    },
+    set(key, value) {
+      put.run(key, JSON.stringify(value));
+    },
+    remove(key) {
+      del.run(key);
+    },
+  };
+}
+
+module.exports = { open, transaction, settings, MIGRATIONS };

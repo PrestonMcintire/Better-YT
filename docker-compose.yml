@@ -1,0 +1,18 @@
+# Better-YT 2.0
+#   docker compose up -d --build
+#   docker compose logs better-yt     (shows the setup code on first start)
+#
+# Folders on the server are set in .env (see .env.example). The container runs
+# as user 1000, so both folders must be writable by that user.
+services:
+  better-yt:
+    build: .
+    container_name: better-yt
+    restart: unless-stopped
+    ports:
+      - "${BETTER_YT_PORT:-3847}:3847"
+    volumes:
+      - "${BETTER_YT_DATA:-./data}:/data"
+      - "${BETTER_YT_MEDIA:-./media}:/media"
+    environment:
+      TRUST_PROXY: "${TRUST_PROXY:-0}"

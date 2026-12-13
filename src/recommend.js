@@ -15,10 +15,16 @@
  *               every visit
  *
  * Nothing about what you watch leaves the server except those search words.
- * People can also follow topics ("Sirens"): each is a YouTube search whose
- * results are suggested with a strong boost, and has its own tab on Home.
- * Each person chooses the sources (subscriptions, channels watched, topics,
- * this server); admins can turn recommendations or topic searches off for all.
+ * Topics come in two kinds, each a YouTube search kept for 4 hours:
+ *   tab topics   added by hand only; each fills its own tab on Home and
+ *                isn't mixed into suggestions
+ *   topics       mixed into suggestions with a boost; added by hand, or
+ *                automatically from words that keep coming up in what you
+ *                watch and like ("auto"). Any can be paused; a removed auto
+ *                topic isn't added again.
+ * Each person chooses the sources (subscriptions, channels watched, automatic
+ * topics, this server); admins can turn recommendations or all topic searches
+ * off for everyone.
  */
 const ytdlp = require("./ytdlp");
 const { createPreferences } = require("./people");
@@ -32,7 +38,8 @@ const PER_CHANNEL = 2;
 const PER_TOPIC = 4;
 const MAX_TOPICS = 30;
 const TOPIC_RESULTS = 40;
-const W = { followed: 0.9, affinity: 1.0, subscription: 0.6, like: 0.5, interest: 0.8, fresh: 0.3, ready: 0.15, ignored: 0.35, notInterested: 0.9 };
+const AUTO_TOPICS = 5;
+const W = { topic: 0.8, affinity: 1.0, subscription: 0.6, like: 0.5, interest: 0.8, fresh: 0.3, ready: 0.15, ignored: 0.35, notInterested: 0.9 };
 const AMOUNTS = { none: 0, few: 4, some: 8, many: 16 };
 
 const STOP = new Set(("a an the and or of in on to for with my at is it by from new this that how what why you your our are was be its not " +
@@ -69,10 +76,13 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     open: db.prepare(`INSERT INTO rec_seen (account_id, video_id, opened) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET opened = 1`),
     hide: db.prepare(`INSERT INTO rec_seen (account_id, video_id, channel_id, hidden) VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET hidden = 1, channel_id = COALESCE(excluded.channel_id, channel_id)`),
     unhide: db.prepare("UPDATE rec_seen SET hidden = 0 WHERE account_id = ? AND video_id = ?"),
-    topics: db.prepare("SELECT id, name, created_at FROM topics WHERE account_id = ? ORDER BY created_at"),
-    topic: db.prepare("SELECT id, name FROM topics WHERE id = ? AND account_id = ?"),
-    addTopic: db.prepare("INSERT INTO topics (account_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"),
-    topicByName: db.prepare("SELECT id, name FROM topics WHERE account_id = ? AND name = ? COLLATE NOCASE"),
+    topics: db.prepare("SELECT id, name, kind, origin, state, created_at FROM topics WHERE account_id = ? AND kind = ? AND state != 'removed' ORDER BY origin DESC, created_at"),
+    everyTopic: db.prepare("SELECT id, name, origin, state, created_at FROM topics WHERE account_id = ? AND kind = 'general'"),
+    topic: db.prepare("SELECT id, name, kind, origin, state FROM topics WHERE id = ? AND account_id = ?"),
+    addTopic: db.prepare("INSERT INTO topics (account_id, kind, origin, name, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING"),
+    topicByName: db.prepare("SELECT id, name, kind, origin, state FROM topics WHERE account_id = ? AND kind = ? AND name = ? COLLATE NOCASE"),
+    revive: db.prepare("UPDATE topics SET state = 'on', origin = 'manual' WHERE id = ?"),
+    setState: db.prepare("UPDATE topics SET state = ? WHERE id = ? AND account_id = ?"),
     dropTopic: db.prepare("DELETE FROM topics WHERE id = ? AND account_id = ?"),
   };
 
@@ -95,10 +105,10 @@ function createRecommender({ db, config, cache, library, settings, log }) {
   }
   /** Old results, whatever their age (used while a fresh search runs). */
   const topicResults = (name) => cache.get(topicKey(name), 7 * DAY)?.videos || [];
-  function refreshTopics(accountId) {
+  function refreshTopics(list) {
     if (!topicsAllowed()) return false;
     let started = false;
-    for (const t of q.topics.all(accountId)) {
+    for (const t of list) {
       if (cache.get(topicKey(t.name), DISCOVER_EVERY_MS) || topicSearches.has(t.name.toLowerCase())) continue;
       started = true;
       searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
@@ -140,13 +150,12 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     }
     // A word only counts once it shows up in more than one thing you liked or watched.
     for (const [t, v] of terms) if (v < 1.2) terms.delete(t);
-    const followed = topicsAllowed() ? q.topics.all(accountId).map((t) => ({ name: t.name, matches: topicMatcher(t.name) })) : [];
-    return { affinity, terms, seen, likes, subs, feedback, tiredOf, recent, followed };
+    return { affinity, terms, seen, likes, subs, feedback, tiredOf, recent };
   }
 
   // ---- candidates ----
 
-  function candidates(accountId) {
+  function candidates(accountId, general) {
     const out = new Map();
     for (const r of q.library.all()) {
       const ud = /^(\d{4})(\d{2})(\d{2})$/.exec(r.upload_date || "");
@@ -156,11 +165,9 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     for (const r of q.listed.all()) {
       if (!out.has(r.id)) out.set(r.id, { id: r.id, title: r.title, duration: r.duration, channelId: r.channel_id, channel: r.channel, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: r.first_seen });
     }
-    if (topicsAllowed()) {
-      for (const t of q.topics.all(accountId)) {
-        for (const r of topicResults(t.name)) {
-          if (!out.has(r.id) && VIDEO_ID.test(r.id)) out.set(r.id, { ...r, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: null, found: true, followed: t.name });
-        }
+    for (const t of general) {
+      for (const r of topicResults(t.name)) {
+        if (!out.has(r.id) && VIDEO_ID.test(r.id)) out.set(r.id, { ...r, inLibrary: false, thumb: `/media/yt-thumb/${r.id}`, at: null, found: true, fromTopic: t });
       }
     }
     for (const r of cache.get(`recs:found:${accountId}`, 7 * DAY)?.videos || []) {
@@ -171,13 +178,12 @@ function createRecommender({ db, config, cache, library, settings, log }) {
 
   /** YouTube searches from your strongest words, in the background. */
   const searching = new Set();
-  function discover(accountId, s, allow) {
+  function discover(accountId, s, allow, general) {
     const key = `recs:found:${accountId}`;
     if (searching.has(accountId) || cache.get(key, DISCOVER_EVERY_MS)) return false;
-    const top = [...s.terms].sort((a, b) => b[1] - a[1]).map(([t]) => t).slice(0, 6);
-    const queries = !allow.topics ? [] : [top.length >= 2 ? `${top[0]} ${top[1]}` : null, top.length >= 4 ? `${top[2]} ${top[3]}` : null].filter(Boolean);
-    // Not much history yet: search for things like the last videos you finished.
-    for (const title of allow.topics ? s.recent : []) {
+    const queries = [];
+    // Not enough history for automatic topics yet: search for things like the last videos you finished.
+    for (const title of allow.topics && !general.some((t) => t.origin === "auto") ? s.recent : []) {
       if (queries.length >= 3) break;
       const q = words(title).slice(0, 4).join(" ");
       if (q && !queries.includes(q)) queries.push(q);
@@ -210,13 +216,40 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     return true;
   }
 
+  // ---- automatic topics: words that keep coming up in what you watch and like ----
+
+  function syncAutoTopics(accountId, s, now = Date.now()) {
+    const top = [...s.terms].filter(([, v]) => v >= 1.5).sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    const keep = new Set(top.slice(0, AUTO_TOPICS * 2));
+    const existing = q.everyTopic.all(accountId);
+    const have = new Set(existing.map((t) => t.name.toLowerCase()));
+    // Auto topics that faded out of what you watch go after a week; removed ones are remembered.
+    for (const t of existing) {
+      if (t.origin === "auto" && t.state !== "removed" && !keep.has(t.name.toLowerCase()) && now - t.created_at > 7 * DAY) q.dropTopic.run(t.id, accountId);
+    }
+    let active = existing.filter((t) => t.origin === "auto" && t.state !== "removed" && keep.has(t.name.toLowerCase())).length;
+    for (const word of top) {
+      if (active >= AUTO_TOPICS) break;
+      if (have.has(word)) continue;
+      q.addTopic.run(accountId, "general", "auto", word, now);
+      active++;
+    }
+  }
+
+  /** Topics mixed into suggestions right now: yours, plus automatic ones if allowed. */
+  function generalTopics(accountId, allow) {
+    if (!topicsAllowed()) return [];
+    return q.topics.all(accountId, "general").filter((t) => t.state === "on" && (t.origin === "manual" || allow.topics))
+      .map((t) => ({ name: t.name, origin: t.origin, matches: topicMatcher(t.name) }));
+  }
+
   // ---- ranking ----
 
   function score(c, s, now) {
     const aff = s.affinity.get(c.channelId) || 0;
-    const followed = c.followed || s.followed.find((t) => t.matches(c.title))?.name || null;
+    const topicHit = c.fromTopic || s.general.find((t) => t.matches(c.title)) || null;
     const parts = {
-      followed: followed ? W.followed : 0,
+      topic: topicHit ? W.topic : 0,
       affinity: aff > 0 ? W.affinity * saturate(aff, 2) : W.affinity * Math.max(-1, aff / 2),
       subscription: s.subs.has(c.channelId) ? W.subscription : 0,
       like: W.like * saturate(s.likes.get(c.channelId) || 0, 1),
@@ -240,12 +273,12 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     const lead = Object.entries(parts).filter(([k]) => k !== "ready").sort((a, b) => b[1] - a[1])[0];
     const reason = !lead || lead[1] <= 0.05
       ? (c.found && c.query ? `Like videos you’ve watched` : c.inLibrary ? "On your server" : `New from ${c.channel}`)
-      : lead[0] === "followed" ? `Because you follow “${followed}”`
+      : lead[0] === "topic" ? (topicHit.origin === "auto" ? `Because you watch videos about “${topicHit.name}”` : `Because you like “${topicHit.name}”`)
       : lead[0] === "subscription" ? `From ${c.channel}, which you subscribe to`
       : lead[0] === "affinity" || lead[0] === "like" ? `Because you watch ${c.channel}`
       : lead[0] === "interest" ? `Because you watch videos about “${best}”`
       : `New from ${c.channel}`;
-    const topic = lead && lead[0] === "followed" ? followed : lead && lead[0] === "interest" && lead[1] > 0.05 ? best : c.query || null;
+    const topic = lead && lead[0] === "topic" && topicHit ? topicHit.name.toLowerCase() : lead && lead[0] === "interest" && lead[1] > 0.05 ? best : c.query || null;
     return { ...c, score: total, known, reason, topic };
   }
 
@@ -258,7 +291,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
 
   /** A candidate may be shown if any of the places it comes from is allowed. */
   function allowed(c, s, allow) {
-    if (c.followed) return true;
+    if (c.fromTopic) return true;
     if (allow.server && (c.inLibrary || !c.found)) return true;
     if (allow.subscribed && s.subs.has(c.channelId)) return true;
     if (allow.watched && ((s.affinity.get(c.channelId) || 0) > 0 || s.likes.has(c.channelId) || (c.found && !c.query))) return true;
@@ -269,8 +302,11 @@ function createRecommender({ db, config, cache, library, settings, log }) {
   function recommend(accountId, { limit = 24, now = Date.now() } = {}) {
     const s = signals(accountId, now);
     const allow = sources(accountId);
-    const refreshing = discover(accountId, s, allow) | refreshTopics(accountId);
-    const pool = candidates(accountId)
+    if (allow.topics) syncAutoTopics(accountId, s, now);
+    const general = generalTopics(accountId, allow);
+    s.general = general;
+    const refreshing = discover(accountId, s, allow, general) | refreshTopics(general);
+    const pool = candidates(accountId, general)
       .filter((c) => allowed(c, s, allow))
       .filter((c) => !s.seen.has(c.id))
       .filter((c) => { const f = s.feedback.get(c.id); return !(f && (f.hidden || (!f.opened && f.shown >= 6))); })
@@ -307,7 +343,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       if (fresh) picked.splice(4, 1, { ...fresh, reason: "Something different" });
     }
     return {
-      videos: picked.map(({ score: _s, known: _k, at: _a, found: _f, query: _q, topic: _t, followed: _fo, ...v }) => ({ ...v, recommended: true })),
+      videos: picked.map(({ score: _s, known: _k, at: _a, found: _f, query: _q, topic: _t, fromTopic: _ft, ...v }) => ({ ...v, recommended: true })),
       refreshing: Boolean(refreshing),
     };
   }
@@ -326,22 +362,47 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       return p.recommendations && settings.get("recsEnabled", true) ? AMOUNTS[p.recsInAll] ?? AMOUNTS.some : 0;
     },
     enabled: (accountId) => settings.get("recsEnabled", true) && prefs.get(accountId).recommendations,
-    topics: (accountId) => q.topics.all(accountId).map((t) => ({ id: t.id, name: t.name, ready: Boolean(cache.get(topicKey(t.name), 7 * DAY)) })),
-    addTopic(accountId, raw) {
+    /** Both kinds; automatic topics are brought up to date first. */
+    topics(accountId) {
+      const allow = sources(accountId);
+      if (allow.topics && topicsAllowed()) syncAutoTopics(accountId, signals(accountId));
+      const shape = (t) => ({ id: t.id, name: t.name, kind: t.kind, origin: t.origin, on: t.state === "on", ready: Boolean(cache.get(topicKey(t.name), 7 * DAY)) });
+      return [...q.topics.all(accountId, "tab"), ...q.topics.all(accountId, "general")].map(shape);
+    },
+    addTopic(accountId, raw, kind) {
       const name = String(raw ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
+      if (!["tab", "general"].includes(kind)) throw new H.HttpError(400, "Choose a tab topic or a topic for suggestions.");
       if (name.length < 2 || name.length > 60) throw new H.HttpError(400, "A topic is 2 to 60 characters, like “Tornado sirens”.");
       if (!topicsAllowed()) throw new H.HttpError(403, "An admin has turned topic searches off on this server.");
-      if (q.topics.all(accountId).length >= MAX_TOPICS) throw new H.HttpError(400, `You can follow up to ${MAX_TOPICS} topics.`);
-      q.addTopic.run(accountId, name, Date.now());
-      const t = q.topicByName.get(accountId, name);
+      if (q.topics.all(accountId, kind).length >= MAX_TOPICS) throw new H.HttpError(400, `You can have up to ${MAX_TOPICS} of these.`);
+      const before = q.topicByName.get(accountId, kind, name);
+      // Adding a topic by hand brings back one you removed or paused.
+      if (before) q.revive.run(before.id);
+      else q.addTopic.run(accountId, kind, "manual", name, Date.now());
+      const t = q.topicByName.get(accountId, kind, name);
       searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
-      return { id: t.id, name: t.name };
+      return { id: t.id, name: t.name, kind: t.kind, origin: t.origin, on: true };
     },
-    removeTopic: (accountId, id) => q.dropTopic.run(Number(id), accountId).changes > 0,
-    /** A topic's videos, for its tab on Home: waits for the search the first time. */
+    /** Pauses or resumes a suggestion topic. */
+    setTopic(accountId, id, on) {
+      const t = q.topic.get(Number(id), accountId);
+      if (!t || t.state === "removed") throw new H.HttpError(404, "That topic doesn’t exist.");
+      if (t.kind !== "general") throw new H.HttpError(400, "Tab topics can only be removed.");
+      q.setState.run(on ? "on" : "off", t.id, accountId);
+      return { id: t.id, name: t.name, kind: t.kind, origin: t.origin, on: Boolean(on) };
+    },
+    /** Deletes a topic; an automatic one is remembered so it isn't added again. */
+    removeTopic(accountId, id) {
+      const t = q.topic.get(Number(id), accountId);
+      if (!t || t.state === "removed") return false;
+      if (t.origin === "auto") q.setState.run("removed", t.id, accountId);
+      else q.dropTopic.run(t.id, accountId);
+      return true;
+    },
+    /** A tab topic's videos: waits for the search the first time. */
     async topicVideos(accountId, id) {
       const t = q.topic.get(Number(id), accountId);
-      if (!t) throw new H.HttpError(404, "You don’t follow that topic.");
+      if (!t || t.kind !== "tab") throw new H.HttpError(404, "You don’t follow that topic.");
       if (!topicsAllowed()) throw new H.HttpError(403, "An admin has turned topic searches off on this server.");
       let list = topicResults(t.name);
       const fresh = cache.get(topicKey(t.name), DISCOVER_EVERY_MS);
@@ -350,7 +411,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       } else if (!fresh) searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
       const s = signals(accountId);
       const videos = list.filter((v) => VIDEO_ID.test(v.id) && !s.seen.has(v.id) && !s.feedback.get(v.id)?.hidden)
-        .map((v) => ({ ...v, inLibrary: library.has?.(v.id) ?? false, thumb: library.has?.(v.id) ? `/media/thumb/${v.id}` : `/media/yt-thumb/${v.id}`, recommended: true, reason: `Because you follow “${t.name}”` }));
+        .map((v) => ({ ...v, inLibrary: library.has?.(v.id) ?? false, thumb: library.has?.(v.id) ? `/media/thumb/${v.id}` : `/media/yt-thumb/${v.id}`, recommended: true, reason: null }));
       return { topic: { id: t.id, name: t.name }, videos };
     },
     serverSettings: () => ({ enabled: settings.get("recsEnabled", true), topics: settings.get("recsTopics", true) }),
@@ -375,7 +436,12 @@ function registerRecommendations({ router, recommender, signedIn }) {
   });
   router.post("/api/topics", async (req) => {
     const a = signedIn(req);
-    return { topic: recommender.addTopic(a.id, (await H.readJson(req)).name) };
+    const { name, kind } = await H.readJson(req);
+    return { topic: recommender.addTopic(a.id, name, kind || "tab") };
+  });
+  router.put("/api/topics/:id", async (req) => {
+    const a = signedIn(req);
+    return { topic: recommender.setTopic(a.id, req.params.id, (await H.readJson(req)).on === true) };
   });
   router.delete("/api/topics/:id", (req) => {
     const a = signedIn(req);

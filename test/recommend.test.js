@@ -29,21 +29,18 @@ test("recommendations come from this server's signals, and learn from feedback",
   await s.call("POST", "/api/videos/BenchLab001/progress", { position: 120, duration: 125 });
   assert.ok(!(await ids()).includes("BenchLab001"));
 
-  // Words from liked videos lead to a YouTube search in the background.
+  // Words that keep coming up in what you like become automatic topics, searched in the background.
   for (const [id, title] of [["likedVideo1", "Tornado siren in Iowa"], ["likedVideo2", "Tornado siren at night"]]) {
     await s.call("POST", "/api/lists/liked/items", { id, title, channel: "Elsewhere", channelId: "UCelsewhereTest000000001" });
   }
-  const searched = async () => { for (let i = 0; i < 50 && !s.database.prepare("SELECT 1 FROM cache WHERE key = 'recs:found:1'").get(); i++) await new Promise((res) => setTimeout(res, 20)); };
-  // The first search (from the finished video's title) is kept for 4 hours; start over for this check.
-  await searched();
-  s.database.prepare("DELETE FROM cache WHERE key = 'recs:found:1'").run();
   await recs();
-  await searched();
+  const auto = (await s.call("GET", "/api/topics")).body.topics.filter((x) => x.origin === "auto");
+  assert.deepEqual(auto.map((x) => [x.name, x.kind, x.on]).sort(), [["siren", "general", true], ["tornado", "general", true]]);
+  for (let i = 0; i < 50 && !s.database.prepare("SELECT 1 FROM cache WHERE key = 'recs:topic:siren'").get(); i++) await new Promise((res) => setTimeout(res, 20));
   r = await recs();
   const found = r.videos.find((v) => v.id === "searchRes01");
   assert.ok(found, JSON.stringify(r.videos));
-  assert.equal(found.title, "Result for tornado siren");
-  assert.equal(found.reason, "Because you watch videos about “tornado”");
+  assert.match(found.reason, /^Because you watch videos about “(tornado|siren)”$/);
 
   // Not interested hides it; undo brings it back.
   await s.call("POST", "/api/recommendations/aaaaaaaaaa1/not-interested", { channelId: "UCbenchLabTest0000000001" });
@@ -94,34 +91,80 @@ test("recommendations come from this server's signals, and learn from feedback",
   assert.equal((await s.call("PUT", "/api/preferences", { recsInAll: "lots" })).status, 400);
 });
 
-test("followed topics search YouTube, lead the suggestions and can be removed", async (t) => {
+test("tab topics are manual and stay in their tab; suggestion topics mix in and can be paused", async (t) => {
   const s = await start();
   t.after(s.stop);
-  assert.equal((await s.call("POST", "/api/topics", { name: "x" })).status, 400);
-  const { topic } = (await s.call("POST", "/api/topics", { name: "  Sirens " })).body;
-  assert.equal(topic.name, "Sirens");
-  assert.equal((await s.call("POST", "/api/topics", { name: "sirens" })).body.topic.id, topic.id, "no duplicates");
+  const add = (name, kind) => s.call("POST", "/api/topics", { name, kind });
+  const recIds = async () => (await s.call("GET", "/api/recommendations")).body.videos.map((v) => v.id);
+  assert.equal((await add("x", "tab")).status, 400);
+  assert.equal((await add("Trains", "everything")).status, 400);
 
-  const page = (await s.call("GET", `/api/topics/${topic.id}/videos`)).body;
-  assert.deepEqual(page.videos.map((v) => [v.id, v.title, v.reason]), [
-    ["searchRes01", "Result for Sirens", "Because you follow “Sirens”"],
-    ["searchRes02", "Another result", "Because you follow “Sirens”"],
-  ]);
-  const recs = (await s.call("GET", "/api/recommendations")).body.videos;
-  assert.equal(recs[0].reason, "Because you follow “Sirens”");
-  assert.deepEqual((await s.call("GET", "/api/topics")).body, { topics: [{ id: topic.id, name: "Sirens", ready: true }], searchable: true });
+  // A tab topic: its own list on Home, not mixed into suggestions.
+  const tab = (await add("  Sirens ", "tab")).body.topic;
+  assert.deepEqual([tab.name, tab.kind, tab.origin], ["Sirens", "tab", "manual"]);
+  assert.equal((await add("sirens", "tab")).body.topic.id, tab.id, "no duplicates");
+  const page = (await s.call("GET", `/api/topics/${tab.id}/videos`)).body;
+  assert.deepEqual(page.videos.map((v) => [v.id, v.title]), [["searchRes01", "Result for Sirens"], ["searchRes02", "Another result"]]);
+  assert.deepEqual(await recIds(), [], "tab topics aren't suggestions");
+  assert.equal((await s.call("PUT", `/api/topics/${tab.id}`, { on: false })).status, 400, "tab topics can only be removed");
 
-  // Still followed when its source switch is off: a topic is an explicit choice.
+  // A topic for suggestions, with the same name: separate, and mixed in.
+  const general = (await add("Sirens", "general")).body.topic;
+  assert.notEqual(general.id, tab.id);
+  for (let i = 0; i < 50 && !(await recIds()).length; i++) await new Promise((res) => setTimeout(res, 20));
+  const first = (await s.call("GET", "/api/recommendations")).body.videos[0];
+  assert.equal(first.reason, "Because you like “Sirens”");
+  assert.equal((await s.call("GET", `/api/topics/${general.id}/videos`)).status, 404, "no tab for it");
+
+  // Paused, then resumed.
+  assert.equal((await s.call("PUT", `/api/topics/${general.id}`, { on: false })).body.topic.on, false);
+  assert.deepEqual(await recIds(), []);
+  await s.call("PUT", `/api/topics/${general.id}`, { on: true });
+  assert.ok((await recIds()).includes("searchRes01"));
+
+  // Still mixed in with every automatic source off: it was chosen by hand.
   await s.call("PUT", "/api/preferences", { recsSources: { topics: false, subscribed: false, watched: false, server: false } });
-  assert.ok((await s.call("GET", "/api/recommendations")).body.videos.some((v) => v.id === "searchRes01"));
+  assert.ok((await recIds()).includes("searchRes01"));
 
   // Admins can stop all topic searches.
   await s.call("PUT", "/api/settings", { recsTopics: false });
-  assert.equal((await s.call("POST", "/api/topics", { name: "Trains" })).status, 403);
-  assert.equal((await s.call("GET", "/api/recommendations")).body.videos.length, 0);
+  assert.equal((await add("Trains", "tab")).status, 403);
+  assert.deepEqual(await recIds(), []);
   await s.call("PUT", "/api/settings", { recsTopics: true });
 
-  assert.equal((await s.call("DELETE", `/api/topics/${topic.id}`)).status, 200);
-  assert.equal((await s.call("GET", `/api/topics/${topic.id}/videos`)).status, 404);
-  assert.deepEqual((await s.call("GET", "/api/topics")).body.topics, []);
+  assert.equal((await s.call("DELETE", `/api/topics/${tab.id}`)).status, 200);
+  assert.equal((await s.call("GET", `/api/topics/${tab.id}/videos`)).status, 404);
+  assert.deepEqual((await s.call("GET", "/api/topics")).body.topics.map((x) => [x.name, x.kind]), [["Sirens", "general"]]);
+});
+
+test("automatic topics come from repeated words; a removed one doesn't come back", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const like = (id, title) => s.call("POST", "/api/lists/liked/items", { id, title, channel: "Elsewhere", channelId: "UCelsewhereTest000000001" });
+  await like("likedVideo1", "Steam trains in winter");
+  await like("likedVideo2", "Steam trains at dawn");
+  const topics = async () => (await s.call("GET", "/api/topics")).body.topics;
+  assert.deepEqual((await topics()).map((x) => [x.name, x.origin]).sort(), [["steam", "auto"], ["trains", "auto"]]);
+
+  const steam = (await topics()).find((x) => x.name === "steam");
+  assert.equal((await s.call("DELETE", `/api/topics/${steam.id}`)).status, 200);
+  await like("likedVideo3", "Steam trains up close");
+  assert.deepEqual((await topics()).map((x) => x.name), ["trains"], "steam stays removed");
+
+  // Adding it by hand brings it back as yours.
+  assert.equal((await s.call("POST", "/api/topics", { name: "Steam", kind: "general" })).body.topic.origin, "manual");
+  assert.deepEqual((await topics()).map((x) => [x.name, x.origin]).sort(), [["steam", "manual"], ["trains", "auto"]]);
+
+  // A video with nothing going for it (old, unknown channel) is still suggested without errors.
+  await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab001" }] });
+  await s.until((x) => x.history.length === 1);
+  const plain = await s.call("GET", "/api/recommendations");
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  assert.equal(plain.body.videos.find((v) => v.id === "BenchLab001").reason, "On your server");
+
+  // Turning automatic topics off stops new ones and leaves yours.
+  await s.call("PUT", "/api/preferences", { recsSources: { topics: false } });
+  await like("likedVideo4", "Diesel engines roar");
+  await like("likedVideo5", "Diesel engines idle");
+  assert.ok(!(await topics()).some((x) => x.name === "diesel"));
 });

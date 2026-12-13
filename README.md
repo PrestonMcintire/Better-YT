@@ -80,9 +80,12 @@ Home suggests videos for each person, worked out on the server with no AI and no
 
 **For you** on Home shows them all, with the reason under each; **All** mixes a few in (Preferences: none, 4, 8 or 16). Recommended videos that aren't on the server carry a grey "Recommended" tag. Each video's ⋯ menu has **Not interested**. Only those search words and channel IDs go to YouTube; watch history never leaves the server.
 
-**Topics:** follow a topic, such as "Sirens", with **+ Topic** on Home or in Preferences. Better-YT searches YouTube for it (40 results, refreshed every 4 hours, shared by everyone who follows the same topic), suggests what it finds first, and gives it its own tab on Home, with **Stop following** there or in Preferences. Titles that mention a topic you follow are boosted wherever they come from.
+**Topics** come in two kinds, each a YouTube search (40 results, refreshed every 4 hours, shared by everyone who picks the same topic):
 
-In Preferences, each person can turn recommendations off completely, or choose where they come from: channels they subscribe to, channels they watch, searches from what they watch and videos on this server. Admins can turn recommendations off for everyone, or keep them but stop all topic searches (followed topics included), in Server settings → Library.
+- **Topics for suggestions** (Preferences → Recommendations → Topics) are mixed into For you and All, with the reason "Because you like …". Add your own, or let Better-YT add some from words that keep coming up in what you watch and like (marked "auto", reason "Because you watch videos about …"). Click a topic to pause it; remove an automatic one and it won't be added again. "Add topics automatically" turns the automatic ones off.
+- **Topic tabs** (**+ Topic** on Home, or Preferences) are added by hand only. Each gets its own tab on Home with everything found for it, and isn't mixed into suggestions.
+
+In Preferences, each person can turn recommendations off completely, or choose where they come from: channels they subscribe to, channels they watch, automatic topics and videos on this server. Admins can turn recommendations off for everyone, or keep them but stop all topic searches (followed topics included), in Server settings → Library.
 
 ## Clips
 

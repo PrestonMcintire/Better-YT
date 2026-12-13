@@ -12,30 +12,55 @@ async function savePrefs(changes) {
   app.prefs = preferences;
 }
 
-/** Topics you follow: each one is a YouTube search with its own tab on Home. */
-async function topicsRow(server) {
-  if (!server.topics) return row("Topics I follow", "An admin has turned topic searches off on this server.", h("span"));
-  let { topics } = await api("GET", "/api/topics");
+/**
+ * A list of topics of one kind with an Add box. Suggestion topics can be
+ * paused by clicking them, and show "auto" when Better-YT added them.
+ */
+function topicEditor(all, kind, placeholder) {
+  let topics = all.filter((t) => t.kind === kind);
   const list = h("div", { class: "topic-list" });
-  const input = h("input", { class: "input slim", placeholder: "Add a topic, like Sirens", maxlength: 60, "aria-label": "New topic" });
+  const input = h("input", { class: "input slim", placeholder, maxlength: 60, "aria-label": placeholder });
   const add = h("button", { class: "btn slim", type: "button" }, icon("plus", 16), "Add");
   const err = h("span", { class: "error" });
-  const draw = () => list.replaceChildren(...(topics.length ? topics.map((t) => h("span", { class: "topic-pill" }, `#${t.name}`,
-    h("button", { class: "icon-btn tiny", type: "button", "aria-label": `Stop following ${t.name}`, title: "Stop following", onClick: async () => {
+  const pill = (t) => {
+    const name = kind === "tab" ? `#${t.name}` : t.name;
+    const label = kind === "general"
+      ? h("button", { class: "topic-name", type: "button", "aria-pressed": String(t.on), title: t.on ? "Pause this topic" : "Use this topic again", onClick: async () => {
+        try { Object.assign(t, (await api("PUT", `/api/topics/${t.id}`, { on: !t.on })).topic); draw(); } catch (e) { toast(e.message); }
+      } }, name, t.origin === "auto" ? h("span", { class: "auto-tag" }, "auto") : null)
+      : h("span", { class: "topic-name" }, name);
+    const remove = h("button", { class: "icon-btn tiny", type: "button", "aria-label": `Remove ${t.name}`, title: t.origin === "auto" ? "Remove (it won’t be added again)" : "Remove", onClick: async () => {
       try { await api("DELETE", `/api/topics/${t.id}`); topics = topics.filter((x) => x.id !== t.id); draw(); } catch (e) { toast(e.message); }
-    } }, icon("close", 14)))) : [h("span", { class: "muted" }, "None yet.")]));
+    } }, icon("close", 14));
+    return h("span", { class: `topic-pill${t.on === false ? " off" : ""}` }, label, remove);
+  };
+  const draw = () => list.replaceChildren(...(topics.length ? topics.map(pill) : [h("span", { class: "muted" }, "None yet.")]));
   add.addEventListener("click", () => busy(add, err, async () => {
     if (!input.value.trim()) return input.focus();
-    const { topic } = await api("POST", "/api/topics", { name: input.value });
-    if (!topics.some((t) => t.id === topic.id)) topics.push(topic);
+    const { topic } = await api("POST", "/api/topics", { name: input.value, kind });
+    topics = [...topics.filter((t) => t.id !== topic.id), topic];
     input.value = "";
     draw();
   }));
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add.click(); } });
   draw();
-  return h("div", { class: "row topics-row" },
-    h("span", { class: "row-text" }, "Topics I follow", h("small", null, "Each topic is searched on YouTube every 4 hours. Its videos are suggested first and get their own tab on Home.")),
-    h("div", { class: "topic-edit" }, list, h("div", { class: "toolbar" }, input, add), err));
+  return h("div", { class: "topic-edit" }, list, h("div", { class: "toolbar" }, input, add), err);
+}
+
+/** Preferences → Recommendations → Topics: ones mixed into suggestions, and Home tabs. */
+async function topicRows(server, sources, source) {
+  if (!server.topics) return [row("Topics", "An admin has turned topic searches off on this server.", h("span"))];
+  const { topics } = await api("GET", "/api/topics");
+  return [
+    h("p", { class: "muted small-heading" }, "Topics"),
+    h("div", { class: "row topics-row" },
+      h("span", { class: "row-text" }, "Mixed into suggestions", h("small", null, "Each is searched on YouTube every 4 hours and its videos are mixed into For you and All. Click one to pause it.")),
+      topicEditor(topics, "general", "Add a topic, like Sirens")),
+    source("topics", "Add topics automatically", "From words that keep coming up in what you watch and like (marked “auto”). Remove one and it won’t come back."),
+    h("div", { class: "row topics-row" },
+      h("span", { class: "row-text" }, "Tabs on Home", h("small", null, "Each gets its own tab on Home with everything YouTube finds for it. Only you add these; they aren’t mixed into suggestions.")),
+      topicEditor(topics, "tab", "Add a tab, like Trains")),
+  ];
 }
 
 /** Preferences → Recommendations: on/off, where suggestions come from, how many in All. */
@@ -55,9 +80,8 @@ async function recommendationsSection(p, recsAmount) {
     h("p", { class: "muted small-heading" }, "Suggest videos from"),
     source("subscribed", "Channels I subscribe to", "New uploads from your subscriptions."),
     source("watched", "Channels I watch", "More from channels you finish videos from, even ones you don’t subscribe to."),
-    source("topics", "Searches from what I watch", "YouTube searches built from words in what you watch and like, to find channels you haven’t seen. Sends those words to YouTube.", !server.topics),
     source("server", "Videos on this server", "Unwatched videos already downloaded here, and channels other people on this server follow."),
-    await topicsRow(server),
+    ...(await topicRows(server, sources, source)),
     row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount));
   details.hidden = !p.recommendations;
   return section("Recommendations",

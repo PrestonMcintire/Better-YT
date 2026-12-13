@@ -260,6 +260,17 @@ const MIGRATIONS = [
       CREATE UNIQUE INDEX topics_name ON topics(account_id, name COLLATE NOCASE);
     `,
   },
+  {
+    id: 11,
+    name: "topic kinds",
+    sql: `
+      ALTER TABLE topics ADD COLUMN kind TEXT NOT NULL DEFAULT 'tab';
+      ALTER TABLE topics ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual';
+      ALTER TABLE topics ADD COLUMN state TEXT NOT NULL DEFAULT 'on';
+      DROP INDEX topics_name;
+      CREATE UNIQUE INDEX topics_name ON topics(account_id, kind, name COLLATE NOCASE);
+    `,
+  },
 ];
 
 function open(file) {

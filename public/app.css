@@ -459,3 +459,8 @@ kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px 
 .topic-list { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .topic-pill { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border-radius: 14px; background: var(--raised); font-size: 13px; }
 .icon-btn.tiny { width: 24px; height: 24px; }
+.topic-pill .topic-name { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: default; }
+.topic-pill button.topic-name { cursor: pointer; }
+.topic-pill.off { opacity: .5; }
+.topic-pill.off .topic-name { text-decoration: line-through; }
+.auto-tag { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }

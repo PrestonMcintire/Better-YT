@@ -89,7 +89,8 @@ export async function homeView() {
     api("GET", "/api/recommendations?limit=30&count=1").catch(() => ({ videos: [], off: true, inAll: 0 })),
     api("GET", "/api/topics").catch(() => ({ topics: [], searchable: false })),
   ]);
-  let topics = recs.off || !followed.searchable ? [] : followed.topics;
+  // Tabs come only from topics added as tabs; suggestion topics live in Preferences.
+  let topics = recs.off || !followed.searchable ? [] : followed.topics.filter((t) => t.kind === "tab");
   const topicVideos = new Map();
   let suggested = recs.videos;
   if (!videos.length && !suggested.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video, or open a channel to subscribe.");
@@ -131,19 +132,19 @@ export async function homeView() {
   // ---- topics: a tab each, and a way to add one ----
   async function addTopic() {
     const input = h("input", { class: "input", placeholder: "Sirens, trains, woodworking…", maxlength: 60, "aria-label": "Topic" });
-    const ok = await dialog("Follow a topic", h("div", { class: "stack" },
-      h("p", { class: "muted" }, "Better-YT searches YouTube for it and suggests what it finds, with its own tab here. Refreshed every 4 hours."), input),
-      [{ label: "Cancel", value: false }, { label: "Follow", value: true, primary: true }]);
+    const ok = await dialog("Add a topic tab", h("div", { class: "stack" },
+      h("p", { class: "muted" }, "Better-YT searches YouTube for it and shows what it finds in its own tab here, refreshed every 4 hours. To mix a topic into your suggestions instead, add it in Preferences."), input),
+      [{ label: "Cancel", value: false }, { label: "Add tab", value: true, primary: true }]);
     if (!ok || !input.value.trim()) return;
     try {
-      const { topic } = await api("POST", "/api/topics", { name: input.value });
+      const { topic } = await api("POST", "/api/topics", { name: input.value, kind: "tab" });
       if (!topics.some((t) => t.id === topic.id)) topics = [...topics, topic];
       filter = { topic };
       draw();
     } catch (err) { toast(err.message); }
   }
   async function drawTopic(topic) {
-    const stop = h("button", { class: "btn slim" }, "Stop following");
+    const stop = h("button", { class: "btn slim" }, "Remove tab");
     stop.addEventListener("click", async () => {
       await api("DELETE", `/api/topics/${topic.id}`).catch((err) => toast(err.message));
       topics = topics.filter((t) => t.id !== topic.id);
@@ -169,7 +170,7 @@ export async function homeView() {
       const on = filter?.topic?.id === t.id;
       return h("button", { class: `chip topic${on ? " on" : ""}`, "aria-pressed": String(on), title: `Videos about “${t.name}”`, onClick: () => { filter = { topic: t }; draw(); } }, h("span", { class: "hash" }, "#"), t.name);
     };
-    const add = !recs.off && followed.searchable ? h("button", { class: "chip add", title: "Follow a topic", onClick: addTopic }, icon("plus", 16), "Topic") : null;
+    const add = !recs.off && followed.searchable ? h("button", { class: "chip add", title: "Add a topic tab", onClick: addTopic }, icon("plus", 16), "Topic") : null;
     bar.replaceChildren(h("div", { class: "chips", role: "group", "aria-label": "Filter" }, Object.keys(FILTERS).map(filterChip), topics.map(topicChip), add));
     if (filter?.topic) { drawTopic(filter.topic); return; }
     if (filter === "For you") {

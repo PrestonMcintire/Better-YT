@@ -84,6 +84,9 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     revive: db.prepare("UPDATE topics SET state = 'on', origin = 'manual' WHERE id = ?"),
     setState: db.prepare("UPDATE topics SET state = ? WHERE id = ? AND account_id = ?"),
     dropTopic: db.prepare("DELETE FROM topics WHERE id = ? AND account_id = ?"),
+    blocked: db.prepare("SELECT channel_id, name FROM rec_blocked WHERE account_id = ? ORDER BY created_at DESC"),
+    block: db.prepare("INSERT INTO rec_blocked (account_id, channel_id, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING"),
+    unblock: db.prepare("DELETE FROM rec_blocked WHERE account_id = ? AND channel_id = ?"),
   };
 
   // ---- topics people follow: each is a YouTube search, kept for 4 hours and shared ----
@@ -150,7 +153,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     }
     // A word only counts once it shows up in more than one thing you liked or watched.
     for (const [t, v] of terms) if (v < 1.2) terms.delete(t);
-    return { affinity, terms, seen, likes, subs, feedback, tiredOf, recent };
+    const blocked = new Set(q.blocked.all(accountId).map((r) => r.channel_id));
+    return { affinity, terms, seen, likes, subs, feedback, tiredOf, recent, blocked };
   }
 
   // ---- candidates ----
@@ -185,7 +189,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     // Every search is a topic you can see and remove; this only lists channels' uploads.
     const queries = [];
     // Recent uploads from the channels you watch most, when the server has no list of them yet.
-    const channels = !allow.watched ? [] : [...s.affinity].filter(([id, v]) => v > 0.3 && !s.subs.has(id) && !q.hasListing.get(id))
+    const channels = !allow.watched ? [] : [...s.affinity].filter(([id, v]) => v > 0.3 && !s.blocked.has(id) && !s.subs.has(id) && !q.hasListing.get(id))
       .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([id]) => id);
     if (!queries.length && !channels.length) return false;
     searching.add(accountId);
@@ -315,6 +319,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     s.general = general;
     const refreshing = discover(accountId, s, allow, general) | refreshTopics(general);
     const pool = candidates(accountId, general)
+      .filter((c) => !s.blocked.has(c.channelId))
       .filter((c) => allowed(c, s, allow))
       .filter((c) => !s.seen.has(c.id))
       .filter((c) => { const f = s.feedback.get(c.id); return !(f && (f.hidden || (!f.opened && f.shown >= 6))); })
@@ -391,6 +396,10 @@ function createRecommender({ db, config, cache, library, settings, log }) {
       searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
       return { id: t.id, name: t.name, kind: t.kind, origin: t.origin, on: true };
     },
+    /** Channels someone doesn't want suggested (their own downloads and subscriptions still show elsewhere). */
+    blockedChannels: (accountId) => q.blocked.all(accountId).map((r) => ({ id: r.channel_id, name: r.name || r.channel_id })),
+    blockChannel: (accountId, channelId, name) => q.block.run(accountId, channelId, String(name || "").slice(0, 120) || null, Date.now()),
+    unblockChannel: (accountId, channelId) => q.unblock.run(accountId, channelId).changes > 0,
     /** Pauses or resumes a suggestion topic. */
     setTopic(accountId, id, on) {
       const t = q.topic.get(Number(id), accountId);
@@ -418,7 +427,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
         try { list = await searchTopic(t.name); } catch (err) { throw new H.HttpError(502, `Couldn’t search YouTube for “${t.name}”: ${err.message}`); }
       } else if (!fresh) searchTopic(t.name).catch((err) => log(`[topics] “${t.name}”: ${err.message}`));
       const s = signals(accountId);
-      const videos = list.filter((v) => VIDEO_ID.test(v.id) && !s.seen.has(v.id) && !s.feedback.get(v.id)?.hidden)
+      const videos = list.filter((v) => VIDEO_ID.test(v.id) && !s.seen.has(v.id) && !s.feedback.get(v.id)?.hidden && !s.blocked.has(v.channelId))
         .map((v) => ({ ...v, inLibrary: library.has?.(v.id) ?? false, thumb: library.has?.(v.id) ? `/media/thumb/${v.id}` : `/media/yt-thumb/${v.id}`, recommended: true, reason: null }));
       return { topic: { id: t.id, name: t.name }, videos };
     },
@@ -454,6 +463,20 @@ function registerRecommendations({ router, recommender, signedIn }) {
   router.delete("/api/topics/:id", (req) => {
     const a = signedIn(req);
     if (!recommender.removeTopic(a.id, req.params.id)) throw new H.HttpError(404, "You don’t follow that topic.");
+    return { ok: true };
+  });
+  const CHANNEL = /^[A-Za-z0-9_-]{1,64}$/;
+  router.get("/api/recommendations/blocked", (req) => ({ channels: recommender.blockedChannels(signedIn(req).id) }));
+  router.post("/api/recommendations/blocked", async (req) => {
+    const a = signedIn(req);
+    const { channelId, name } = await H.readJson(req);
+    if (!CHANNEL.test(channelId || "")) throw new H.HttpError(400, "Choose a channel.");
+    recommender.blockChannel(a.id, channelId, name);
+    return { ok: true };
+  });
+  router.delete("/api/recommendations/blocked/:id", (req) => {
+    const a = signedIn(req);
+    if (!recommender.unblockChannel(a.id, req.params.id)) throw new H.HttpError(404, "That channel isn’t blocked.");
     return { ok: true };
   });
   router.get("/api/topics/:id/videos", async (req) => recommender.topicVideos(signedIn(req).id, req.params.id));

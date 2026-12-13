@@ -271,6 +271,19 @@ const MIGRATIONS = [
       CREATE UNIQUE INDEX topics_name ON topics(account_id, kind, name COLLATE NOCASE);
     `,
   },
+  {
+    id: 12,
+    name: "channels kept out of suggestions",
+    sql: `
+      CREATE TABLE rec_blocked (
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        channel_id TEXT NOT NULL,
+        name       TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, channel_id)
+      );
+    `,
+  },
 ];
 
 function open(file) {

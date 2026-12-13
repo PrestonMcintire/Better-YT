@@ -47,6 +47,20 @@ function topicEditor(all, kind, placeholder) {
   return h("div", { class: "topic-edit" }, list, h("div", { class: "toolbar" }, input, add), err);
 }
 
+/** Channels kept out of suggestions with "Don't suggest from …"; × lets one back in. */
+async function blockedRow() {
+  let { channels } = await api("GET", "/api/recommendations/blocked").catch(() => ({ channels: [] }));
+  const list = h("div", { class: "topic-list" });
+  const draw = () => list.replaceChildren(...(channels.length ? channels.map((c) => h("span", { class: "topic-pill" }, h("span", { class: "topic-name" }, c.name),
+    h("button", { class: "icon-btn tiny", type: "button", "aria-label": `Suggest ${c.name} again`, title: "Suggest again", onClick: async () => {
+      try { await api("DELETE", `/api/recommendations/blocked/${encodeURIComponent(c.id)}`); channels = channels.filter((x) => x.id !== c.id); draw(); } catch (e) { toast(e.message); }
+    } }, icon("close", 14)))) : [h("span", { class: "muted" }, "None.")]));
+  draw();
+  return h("div", { class: "row topics-row" },
+    h("span", { class: "row-text" }, "Channels not suggested", h("small", null, "Added with “Don’t suggest from …” in a suggestion’s ⋯ menu. Remove one to let it back in.")),
+    h("div", { class: "topic-edit" }, list));
+}
+
 /** Preferences → Recommendations → Topics: ones mixed into suggestions, and Home tabs. */
 async function topicRows(server, sources, source) {
   if (!server.topics) return [row("Topics", "An admin has turned topic searches off on this server.", h("span"))];
@@ -82,6 +96,7 @@ async function recommendationsSection(p, recsAmount) {
     source("watched", "Channels I watch", "More from channels you finish videos from, even ones you don’t subscribe to."),
     source("server", "Videos on this server", "Unwatched videos already downloaded here, and channels other people on this server follow."),
     ...(await topicRows(server, sources, source)),
+    await blockedRow(),
     row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount));
   details.hidden = !p.recommendations;
   return section("Recommendations",

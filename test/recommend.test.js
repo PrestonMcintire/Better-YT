@@ -194,3 +194,17 @@ test("with little history, the last finished title becomes a removable topic, no
   assert.deepEqual(await topics(), []);
   assert.ok(!(await s.call("GET", "/api/recommendations")).body.videos.some((v) => v.via));
 });
+
+test("a channel can be kept out of suggestions, and let back in", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  await s.call("POST", "/api/subscriptions", { channel: "https://www.youtube.com/@BenchLab", mode: "none" });
+  const ids = async () => (await s.call("GET", "/api/recommendations")).body.videos.map((v) => v.id);
+  assert.deepEqual((await ids()).sort(), ["aaaaaaaaaa1", "aaaaaaaaaa2"]);
+  assert.equal((await s.call("POST", "/api/recommendations/blocked", { channelId: "bad id!" })).status, 400);
+  await s.call("POST", "/api/recommendations/blocked", { channelId: "UCbenchLabTest0000000001", name: "Bench Lab" });
+  assert.deepEqual(await ids(), []);
+  assert.deepEqual((await s.call("GET", "/api/recommendations/blocked")).body.channels, [{ id: "UCbenchLabTest0000000001", name: "Bench Lab" }]);
+  assert.equal((await s.call("DELETE", "/api/recommendations/blocked/UCbenchLabTest0000000001")).status, 200);
+  assert.equal((await ids()).length, 2);
+});

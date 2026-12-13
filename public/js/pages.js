@@ -112,7 +112,19 @@ export async function homeView() {
       app.go(location.pathname, { replace: true });
     } });
   });
-  const notInterested = (v) => (item) => [notInterestedItem(v, item), v.via ? stopTopic(v, item) : null];
+  // "Don't suggest from …" keeps a whole channel out of suggestions (undo in Preferences).
+  const blockChannel = (v, item) => item(`Don’t suggest from ${v.channel}`, "close", async () => {
+    await api("POST", "/api/recommendations/blocked", { channelId: v.channelId, name: v.channel });
+    suggested = suggested.filter((x) => x.channelId !== v.channelId);
+    for (const list of topicVideos.values()) for (const x of list) if (x.channelId === v.channelId) hiddenIds.add(x.id);
+    draw();
+    toast(`You won’t be suggested ${v.channel} again`, { label: "Undo", run: async () => {
+      await api("DELETE", `/api/recommendations/blocked/${encodeURIComponent(v.channelId)}`);
+      app.go(location.pathname, { replace: true });
+    } });
+  });
+  const notInterested = (v) => (item) => [notInterestedItem(v, item), v.via ? stopTopic(v, item) : null,
+    v.channelId && v.channel && !v.inLibrary ? blockChannel(v, item) : null];
   const notInterestedItem = (v, item) => item("Not interested", "close", async () => {
     await api("POST", `/api/recommendations/${v.id}/not-interested`, { channelId: v.channelId });
     hiddenIds.add(v.id);

@@ -27,11 +27,12 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
     images: db.prepare("UPDATE channels SET avatar = COALESCE(?, avatar), banner = COALESCE(?, banner) WHERE id = ?"),
     known: db.prepare("SELECT 1 FROM channel_videos WHERE channel_id = ? AND video_id = ?"),
     addEntry: db.prepare("INSERT INTO channel_videos (channel_id, video_id, title, duration, list_order, first_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET title = excluded.title, duration = COALESCE(excluded.duration, duration), list_order = excluded.list_order"),
+    markNew: db.prepare("UPDATE channel_videos SET is_new = 1 WHERE channel_id = ? AND video_id = ?"),
     entries: db.prepare("SELECT * FROM channel_videos WHERE channel_id = ? ORDER BY first_seen DESC, list_order ASC LIMIT ?"),
     sub: db.prepare("SELECT * FROM subscriptions WHERE account_id = ? AND channel_id = ?"),
     subscribe: db.prepare("INSERT INTO subscriptions (account_id, channel_id, mode, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET mode = excluded.mode"),
     unsubscribe: db.prepare("DELETE FROM subscriptions WHERE account_id = ? AND channel_id = ?"),
-    mine: db.prepare(`SELECT c.id, c.name, c.avatar IS NOT NULL AS has_avatar, s.mode FROM subscriptions s JOIN channels c ON c.id = s.channel_id WHERE s.account_id = ? ORDER BY s.created_at`),
+    mine: db.prepare(`SELECT c.id, c.name, c.avatar IS NOT NULL AS has_avatar, s.mode, s.notify FROM subscriptions s JOIN channels c ON c.id = s.channel_id WHERE s.account_id = ? ORDER BY s.created_at`),
     followed: db.prepare("SELECT DISTINCT channel_id FROM subscriptions"),
     wantsNew: db.prepare("SELECT 1 FROM subscriptions WHERE channel_id = ? AND mode IN ('new', 'all') LIMIT 1"),
     feed: db.prepare(`SELECT cv.video_id, cv.title, cv.duration, cv.first_seen, c.id AS channel_id, c.name AS channel
@@ -94,6 +95,7 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
         // On the first listing every video counts as "already there", oldest last.
         q.addEntry.run(channel.id, e.id, e.title, e.duration, i, firstTime ? now - i : now);
       });
+      if (!firstTime) for (const e of fresh) q.markNew.run(channel.id, e.id);
       q.listed.run(now, channel.id);
     });
     const nfo = abs(path.posix.join(channel.folder, "tvshow.nfo"));
@@ -170,7 +172,7 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
 
     unsubscribe: (accountId, channelId) => q.unsubscribe.run(accountId, channelId).changes > 0,
 
-    mine: (accountId) => q.mine.all(accountId).map((c) => ({ id: c.id, name: c.name, mode: c.mode, avatar: c.has_avatar ? `/media/channel/${c.id}/avatar` : null })),
+    mine: (accountId) => q.mine.all(accountId).map((c) => ({ id: c.id, name: c.name, mode: c.mode, notify: Boolean(c.notify), avatar: c.has_avatar ? `/media/channel/${c.id}/avatar` : null })),
 
     feed: (accountId, limit = 60) => q.feed.all(accountId, limit).map((r) => ({
       id: r.video_id, title: r.title, duration: r.duration, channel: r.channel, channelId: r.channel_id,

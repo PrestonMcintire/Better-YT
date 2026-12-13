@@ -13,7 +13,10 @@ const { createDownloads } = require("./downloads");
 const { parseLink, VIDEO_ID } = require("./lib/links");
 const ytdlp = require("./ytdlp");
 const { createChannels } = require("./channels");
-const { registerViewing } = require("./viewing");
+const { registerViewing, createCache } = require("./viewing");
+const { registerLists } = require("./lists");
+const { registerPeople } = require("./people");
+const { registerExtras } = require("./extras");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
@@ -44,6 +47,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     return a;
   }
 
+  ytdlp.setProxy(settings.get("proxy", ""));
   const configured = () => accounts.count() > 0;
   if (!configured()) gate.issue();
 
@@ -215,10 +219,14 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   });
 
   /** Streams a library file, supporting seeking (HTTP Range). */
-  function sendMedia(req, res, file, type) {
+  function sendMedia(req, res, file, type, download = false) {
     let stat;
     try { stat = fs.statSync(file); } catch { throw new H.HttpError(404, "That file is missing from the media folder."); }
     const headers = { "Content-Type": type, "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600" };
+    if (download) {
+      const name = path.basename(file);
+      headers["Content-Disposition"] = `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+    }
     const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
     if (m && (m[1] || m[2])) {
       let start = m[1] ? Number(m[1]) : Math.max(0, stat.size - Number(m[2]));
@@ -236,6 +244,10 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
 
   const mediaFile = registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log });
 
+  registerLists({ router, db, config, library, downloads, signedIn, canDownload });
+  registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
+  registerExtras({ router, db, config, library, signedIn, cache: createCache(db), log });
+
   const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
 
   // ---- request handling ---------------------------------------------------
@@ -249,7 +261,8 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
         if (req.method !== "GET" && req.method !== "HEAD" && !H.sameOrigin(req)) {
           throw new H.HttpError(403, "Request blocked: it didn't come from this site.");
         }
-        req.account = accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE]);
+        req.sessionToken = H.parseCookies(req.headers.cookie)[COOKIE];
+        req.account = accounts.fromSession(req.sessionToken);
         const found = router.match(req.method, pathname);
         if (!found) throw new H.HttpError(404, "Not found.");
         req.params = found.params;
@@ -270,7 +283,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
         const file = library.filePath(media[2], media[1]);
         if (!file) throw new H.HttpError(404, "Not found.");
         const type = media[1] === "thumb" ? "image/jpeg" : MEDIA_TYPES[file.split(".").pop()] || "application/octet-stream";
-        return sendMedia(req, res, file, type);
+        return sendMedia(req, res, file, type, media[1] === "video" && url.searchParams.get("download") === "1");
       }
       if (pathname !== "/" && H.serveStatic(config.publicDir, req, res, pathname)) return;
       if (path.extname(pathname)) throw new H.HttpError(404, "Not found.");

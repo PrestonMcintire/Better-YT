@@ -23,6 +23,7 @@ function load(env = process.env) {
     offline: env.BETTER_YT_OFFLINE === "1",
     /** Optional path to yt-dlp; otherwise data/bin/yt-dlp, then PATH. */
     ytdlpPath: env.YTDLP_PATH ? path.resolve(env.YTDLP_PATH) : null,
+    sponsorblockUrl: env.SPONSORBLOCK_URL || "https://sponsor.ajay.app",
   };
 }
 

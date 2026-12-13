@@ -9,9 +9,9 @@ const { createApp } = require("../src/app");
 const FAKE = path.join(__dirname, "fake-yt-dlp.js");
 fs.chmodSync(FAKE, 0o755);
 
-async function start() {
+async function start(env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "byt-dl-"));
-  const config = load({ BETTER_YT_DATA_DIR: path.join(dir, "data"), BETTER_YT_MEDIA_DIR: path.join(dir, "media"), BETTER_YT_OFFLINE: "1", YTDLP_PATH: FAKE });
+  const config = load({ BETTER_YT_DATA_DIR: path.join(dir, "data"), BETTER_YT_MEDIA_DIR: path.join(dir, "media"), BETTER_YT_OFFLINE: "1", YTDLP_PATH: FAKE, ...env });
   const database = db.open(config.dbFile);
   const lines = [];
   const app = createApp({ config, db: database, log: (l) => lines.push(l), sleep: () => Promise.resolve(), autoCheck: false });

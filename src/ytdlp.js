@@ -30,8 +30,13 @@ function formatArgs(quality) {
   return ["-f", f, "-S", FORMAT_SORT, "--merge-output-format", "mp4"];
 }
 
+/** A proxy for all YouTube traffic (for example Gluetun), set from Server settings. */
+let proxy = "";
+const setProxy = (url) => { proxy = url || ""; };
+
 function commonArgs(config) {
   return [
+    ...(proxy ? ["--proxy", proxy] : []),
     "--ignore-config",
     "--no-color",
     "--cache-dir", path.join(config.dataDir, "cache", "yt-dlp"),
@@ -148,4 +153,4 @@ async function search(config, query, { limit = 20 } = {}) {
   return entriesOf(JSON.parse(out));
 }
 
-module.exports = { NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };
+module.exports = { setProxy, commonArgs, NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };

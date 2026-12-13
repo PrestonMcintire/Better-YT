@@ -137,6 +137,36 @@ const MIGRATIONS = [
       ALTER TABLE channels ADD COLUMN listed_at INTEGER;
     `,
   },
+  {
+    id: 4,
+    name: "lists, notifications",
+    sql: `
+      CREATE TABLE lists (
+        id         INTEGER PRIMARY KEY,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        kind       TEXT NOT NULL CHECK (kind IN ('later', 'liked', 'playlist')),
+        name       TEXT NOT NULL,
+        source_id  TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX lists_special ON lists(account_id, kind) WHERE kind != 'playlist';
+      CREATE TABLE list_items (
+        list_id    INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        video_id   TEXT NOT NULL,
+        title      TEXT,
+        channel    TEXT,
+        channel_id TEXT,
+        duration   INTEGER,
+        position   REAL NOT NULL,
+        added_at   INTEGER NOT NULL,
+        PRIMARY KEY (list_id, video_id)
+      );
+      CREATE INDEX list_items_video ON list_items(video_id);
+      ALTER TABLE subscriptions ADD COLUMN notify INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE channel_videos ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 function open(file) {

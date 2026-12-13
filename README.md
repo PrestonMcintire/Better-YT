@@ -74,6 +74,10 @@ crontab -e
 
 With the cron job, pressing Install in the app is picked up within ten minutes; "Update overnight" installs new releases between 2 and 5 am. While the repository is private, set `BETTER_YT_UPDATE_TOKEN` (a GitHub token that can read it) for the check to work.
 
+## Clips
+
+Press **Clip** under any video on the server to cut a piece of it: set the start and end with the I and O keys (or drag the handles), preview it on a loop, give it a name and save. Clips are cut exactly by re-encoding with ffmpeg in the background, then filed as their own files under the channel's `Season 00` folder (`Channel - S00E0001 - Title [clip-xxxxxxxx].mp4`, with an .nfo, an .info.json naming the source video and times, and a thumbnail), so Jellyfin and Plex list them as specials. They're never removed by cache cleanup, and stay if the source video is deleted. Admins set the longest allowed clip in Server settings → Library (1½ minutes by default, up to 10).
+
 ## Videos that aren't downloaded
 
 Opening a video that isn't on the server looks up its details with yt-dlp: description, views, upload date and likes. Its top comments are fetched only when someone clicks **Load comments from YouTube**. Both are deleted after 24 hours, or as soon as the video is downloaded, since the download saves its own copy.

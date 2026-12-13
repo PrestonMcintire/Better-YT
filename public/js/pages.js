@@ -1,6 +1,7 @@
 /* Home, search, subscriptions, channel pages, and adding from a link. */
 import { h, icon, api, app, busy, every, onPageEnd, duration, emptyState, chips } from "./ui.js";
 import { videoCard, channelChip } from "./cards.js";
+import { clipCard } from "./clips.js";
 
 const unfinished = (v) => v.progress && !v.progress.completed;
 
@@ -137,7 +138,7 @@ export async function subscriptionsView() {
 }
 
 export async function channelView(id) {
-  const data = await api("GET", `/api/channels/${encodeURIComponent(id)}`);
+  const [data, { clips }] = await Promise.all([api("GET", `/api/channels/${encodeURIComponent(id)}`), api("GET", `/api/clips?channel=${encodeURIComponent(id)}`)]);
   const ch = data.channel;
   document.title = `${ch.name} · Better-YT`;
   let tab = "All";
@@ -167,10 +168,15 @@ export async function channelView(id) {
   }));
 
   function draw() {
-    tabsWrap.replaceChildren(chips(["All", "Downloaded", "About"], tab, (t) => { tab = t; draw(); }, "Channel tabs"));
+    tabsWrap.replaceChildren(chips(["All", "Downloaded", ...(clips.length ? ["Clips"] : []), "About"], tab, (t) => { tab = t; draw(); }, "Channel tabs"));
     about.hidden = tab !== "About";
     search.hidden = tab === "About";
     grid.hidden = tab === "About";
+    if (tab === "Clips") {
+      const shownClips = clips.filter((c) => !query || c.title.toLowerCase().includes(query));
+      grid.replaceChildren(...(shownClips.length ? shownClips.map(clipCard) : [h("p", { class: "muted" }, `No clips match “${search.value}”.`)]));
+      return;
+    }
     const list = tab === "Downloaded" ? data.saved : [...data.saved, ...data.listed];
     const shown = list.filter((v) => !query || v.title.toLowerCase().includes(query));
     grid.replaceChildren(...(shown.length ? shown.map((v) => videoCard(v)) : [h("p", { class: "muted" }, query ? `No videos match “${search.value}”.` : tab === "Downloaded" ? "Nothing downloaded from this channel yet." : "No videos listed yet.")]));

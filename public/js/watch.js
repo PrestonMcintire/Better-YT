@@ -7,6 +7,7 @@ import { videoCard, videoMenu, saveDialog, channelChip } from "./cards.js";
 import { createPlayer } from "./player.js";
 import { playQueue, queuePanel } from "./playqueue.js";
 import { subscribeButton } from "./pages.js";
+import { clipEditor } from "./clips.js";
 
 export async function watchView(id) {
   const [data, saved] = await Promise.all([
@@ -17,6 +18,9 @@ export async function watchView(id) {
   document.title = `${v.title} · Better-YT`;
   const inQueue = playQueue.at(v.id);
   const prefs = app.prefs;
+  // "?t=83" starts there (from a clip's "Full video" link).
+  const t = Number(new URLSearchParams(location.search).get("t"));
+  const askedAt = Number.isFinite(t) && t > 0 ? t : null;
 
   // ---- the stage: the player (downloaded, or streamed through Invidious), or a way to get the video ----
   const next = () => (inQueue ? playQueue.next() : null);
@@ -26,7 +30,7 @@ export async function watchView(id) {
     return createPlayer({
       src,
       poster: v.thumb,
-      startAt: data.progress && !data.progress.completed ? data.progress.position : 0,
+      startAt: askedAt ?? (data.progress && !data.progress.completed ? data.progress.position : 0),
       segments,
       sbModes: prefs.sponsorblock,
       hasPrev: Boolean(prev()),
@@ -36,15 +40,19 @@ export async function watchView(id) {
       onProgress: (position, dur) => api("POST", `/api/videos/${v.id}/progress`, { position, duration: dur }).catch(() => {}),
       onEnded: () => {
         const n = next();
-        if (n) return app.go(`/watch/${n.id}`);
-        if (prefs.autoplay && data.upNext[0]) countdown(data.upNext[0]);
+        if (n && !clipSlot.firstChild) return app.go(`/watch/${n.id}`);
+        // Not while making a clip: the video ending is part of choosing the end.
+        if (prefs.autoplay && data.upNext[0] && !clipSlot.firstChild) countdown(data.upNext[0]);
       },
     });
   }
   let stage;
   let streamBar = null;
+  const clipSlot = h("div");
+  let libraryPlayer = null;
   if (v.inLibrary) {
-    stage = (await makePlayer(`/media/video/${v.id}`)).el;
+    libraryPlayer = await makePlayer(`/media/video/${v.id}`);
+    stage = libraryPlayer.el;
   } else {
     const live = v.queue === "waiting" || v.queue === "downloading" ? { available: false } : await api("GET", `/api/stream/${v.id}`).catch(() => ({ available: false }));
     if (live.available) {
@@ -114,6 +122,14 @@ export async function watchView(id) {
     } catch (err) { toast(err.message); }
   });
   const save = h("button", { class: "btn pill", onClick: () => saveDialog(v).catch((err) => toast(err.message)) }, icon("save", 18), "Save");
+  // Clips are cut from the file on the server, so only saved videos have the button.
+  const clip = libraryPlayer && app.account.role !== "guest" ? h("button", { class: "btn pill", "aria-expanded": "false" }, icon("clips", 18), "Clip") : null;
+  clip?.addEventListener("click", () => {
+    if (clipSlot.firstChild) { clipSlot.firstChild.querySelector(".clip-top .icon-btn").click(); return; }
+    clip.setAttribute("aria-expanded", "true");
+    clip.classList.add("on");
+    clipSlot.replaceChildren(clipEditor(libraryPlayer, v, () => { clip.setAttribute("aria-expanded", "false"); clip.classList.remove("on"); }));
+  });
 
   const ch = data.channel;
   const descSlot = h("div", { class: "desc-slot" });
@@ -137,11 +153,11 @@ export async function watchView(id) {
   drawQueue();
 
   return h("div", { class: "watch-layout" },
-    h("div", { class: "watch" }, stage, streamBar,
+    h("div", { class: "watch" }, stage, streamBar, clipSlot,
       h("h1", { class: "watch-title" }, v.title), stats.el,
       h("div", { class: "toolbar watch-actions" },
         ch ? channelChip(ch) : v.channel ? h("span", null, v.channel) : null, ch ? subscribeButton(ch) : null,
-        h("span", { class: "spacer" }), like, later, save, videoMenu(v)),
+        h("span", { class: "spacer" }), h("span", { class: "watch-buttons" }, like, later, save, clip, videoMenu(v))),
       descSlot, comments),
     h("aside", { class: "up-next" }, queueSlot,
       h("h2", null, "Up next"),
@@ -240,8 +256,8 @@ function commentsSection(id, inLibrary) {
       list.replaceChildren(h("div", { class: "toolbar" }, get, note), error);
       return;
     }
-    head.replaceChildren(h("h2", null, `Comments · ${r.total.toLocaleString()}`), chips(["Top", "Newest"], sort, (s) => { sort = s; load(true); }, "Sort comments"),
-      r.fetched ? h("span", { class: "muted small-note" }, "Top comments from YouTube. Removed after a day unless the video is downloaded.") : null);
+    head.replaceChildren(...[h("h2", null, `Comments · ${r.total.toLocaleString()}`), chips(["Top", "Newest"], sort, (s) => { sort = s; load(true); }, "Sort comments"),
+      r.fetched ? h("span", { class: "muted small-note" }, "Top comments from YouTube. Removed after a day unless the video is downloaded.") : null].filter(Boolean));
     if (!offset) list.replaceChildren();
     for (const t of r.threads) {
       const replies = t.replies.length ? h("details", { class: "replies" }, h("summary", null, `${t.replies.length} repl${t.replies.length > 1 ? "ies" : "y"}`), t.replies.map(comment)) : null;

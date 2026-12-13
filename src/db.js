@@ -205,6 +205,32 @@ const MIGRATIONS = [
       ALTER TABLE videos ADD COLUMN pending_delete_at INTEGER;
     `,
   },
+  {
+    id: 8,
+    name: "clips",
+    sql: `
+      CREATE TABLE clips (
+        id          TEXT PRIMARY KEY,
+        video_id    TEXT NOT NULL,
+        channel_id  TEXT NOT NULL,
+        title       TEXT NOT NULL,
+        source_title TEXT,
+        start_s     REAL NOT NULL,
+        end_s       REAL NOT NULL,
+        status      TEXT NOT NULL DEFAULT 'waiting',
+        error       TEXT,
+        episode     INTEGER,
+        file        TEXT,
+        thumb       TEXT,
+        size_bytes  INTEGER,
+        created_by  INTEGER,
+        created_at  INTEGER NOT NULL,
+        done_at     INTEGER
+      );
+      CREATE INDEX clips_channel ON clips (channel_id);
+      CREATE INDEX clips_status ON clips (status);
+    `,
+  },
 ];
 
 function open(file) {

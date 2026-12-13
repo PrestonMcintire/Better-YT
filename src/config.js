@@ -23,6 +23,8 @@ function load(env = process.env) {
     offline: env.BETTER_YT_OFFLINE === "1",
     /** Optional path to yt-dlp; otherwise data/bin/yt-dlp, then PATH. */
     ytdlpPath: env.YTDLP_PATH ? path.resolve(env.YTDLP_PATH) : null,
+    /** Optional path to ffmpeg, used to cut clips; otherwise ffmpeg from PATH. */
+    ffmpegPath: env.FFMPEG_PATH ? path.resolve(env.FFMPEG_PATH) : "ffmpeg",
     sponsorblockUrl: env.SPONSORBLOCK_URL || "https://sponsor.ajay.app",
     rydUrl: env.RYD_URL || "https://returnyoutubedislikeapi.com",
     updateRepo: /^[\w.-]+\/[\w.-]+$/.test(env.BETTER_YT_REPO || "") ? env.BETTER_YT_REPO : "PrestonMcintire/better-yt-2.0",

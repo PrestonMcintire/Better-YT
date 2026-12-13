@@ -88,11 +88,17 @@ const PANELS = {
       [[50, "50 GB"], [100, "100 GB"], [200, "200 GB"], [500, "500 GB"], [null, "No limit"]].map(([v, l]) => h("option", { value: String(v), selected: s.cacheLimitGb === v }, l)));
     limit.addEventListener("change", () => put({ cacheLimitGb: limit.value === "null" ? null : Number(limit.value) })
       .then(() => api("POST", "/api/cleanup/run", {})).then(() => app.go(location.pathname + location.search, { replace: true }), (e) => toast(e.message)));
+    const { maxSeconds } = await api("GET", "/api/clips/limits");
+    const clipMax = h("select", { class: "btn", "aria-label": "Longest clip" },
+      [[30, "30 seconds"], [60, "1 minute"], [90, "1½ minutes"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"], [600, "10 minutes"]]
+        .map(([v, l]) => h("option", { value: String(v), selected: maxSeconds === v }, l)));
+    clipMax.addEventListener("change", () => api("PUT", "/api/clips/settings", { maxSeconds: Number(clipMax.value) }).then(() => toast("Saved"), (e) => toast(e.message)));
     return [section("Library",
       row("Media folder", "Set when Better-YT is installed.", h("span", { class: "mono" }, s.system.mediaDir)),
       row("In the library", null, h("span", { class: "mono" }, `${s.system.videos} videos · ${s.system.channels} channels · ${gb(s.system.libraryBytes)}`)),
       row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))),
-      row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos and anything in someone’s Watch later, Liked or playlists never are.", limit)),
+      row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos and anything in someone’s Watch later, Liked or playlists never are.", limit),
+      row("Longest clip", "How long a clip anyone can make may be. Clips are saved as their own files and never cleaned up.", clipMax)),
       await cleanupSection()];
   },
   import: importPanel,

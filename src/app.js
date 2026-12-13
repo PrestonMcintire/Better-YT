@@ -23,6 +23,7 @@ const { createSnapshots, createExporter, registerBackup } = require("./backup");
 const { registerUpdates } = require("./updates");
 const { createCleanup, registerCleanup } = require("./cleanup");
 const { createLookup } = require("./lookup");
+const { createClips, registerClips } = require("./clips");
 const { createYtdlpInstaller, registerYtdlp } = require("./ytdlp-install");
 const { createInvidious, registerInvidious } = require("./invidious");
 
@@ -273,6 +274,8 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   const updates = registerUpdates({ router, config, settings, snapshots, admin, log, autoCheck });
   registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
   registerExtras({ router, db, config, library, lookup, signedIn, cache: createCache(db), log });
+  const clips = createClips({ db, config, library, settings, log });
+  registerClips({ router, clips, settings, signedIn, canDownload });
 
   const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
 
@@ -309,6 +312,13 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
         if (!invidious.enabled()) throw new H.HttpError(404, "Streaming is turned off.");
         return await invidious.relay(req, res, stream[1], url.searchParams.get("itag") || "");
       }
+      const clip = /^\/media\/clip\/(video|thumb)\/(clip-[a-f0-9]{8})$/.exec(pathname);
+      if (clip) {
+        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
+        const file = clips.filePath(clip[2], clip[1]);
+        if (!file) throw new H.HttpError(404, "Not found.");
+        return sendMedia(req, res, file, clip[1] === "thumb" ? "image/jpeg" : "video/mp4", clip[1] === "video" && url.searchParams.get("download") === "1");
+      }
       const media = /^\/media\/(video|thumb)\/([A-Za-z0-9_-]{11})$/.exec(pathname);
       if (media) {
         if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
@@ -329,11 +339,12 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
     }
   }
 
-  handle.close = () => (channels.close(), downloads.close(), snapshots.close(), updates.close(), cleanup.close(), installer.close());
+  handle.close = () => (channels.close(), downloads.close(), snapshots.close(), updates.close(), cleanup.close(), installer.close(), clips.close());
   handle.channels = channels;
   handle.importer = importer;
   handle.cleanup = cleanup;
   handle.lookup = lookup;
+  handle.clips = clips;
   handle.installer = installer;
   return handle;
 }

@@ -3,6 +3,7 @@
 import { h, icon, logo, api, app, render, page, every, busy, emptyState, chips, menuButton, sortable, toast, timeAgo } from "./ui.js";
 import { homeView, searchView, subscriptionsView, channelView, addView } from "./pages.js";
 import { watchView } from "./watch.js";
+import { clipsView, clipView } from "./clips.js";
 import { laterView, likedView, playlistsView, playlistView } from "./lists.js";
 import { queueView } from "./queue.js";
 import { preferencesView, serverSettingsView } from "./settings.js";
@@ -189,12 +190,13 @@ const PAGES = {
   "/watch-later": { title: "Watch later", view: laterView },
   "/liked": { title: "Liked", view: likedView },
   "/playlists": { title: "Playlists", view: playlistsView },
-  "/clips": { title: "Clips", view: () => emptyState("No clips yet", "Cutting clips from videos arrives in a later update.") },
+  "/clips": { title: "Clips", view: clipsView },
   "/preferences": { title: "Preferences", view: preferencesView },
   "/settings": { title: "Server settings", view: serverSettingsView, admin: true },
 };
 const ROUTES = [
   [/^\/watch\/([A-Za-z0-9_-]{11})$/, (m) => ({ title: "Watch", bare: true, view: () => watchView(m[1]) })],
+  [/^\/clip\/(clip-[a-f0-9]{8})$/, (m) => ({ title: "Clip", bare: true, view: () => clipView(m[1]) })],
   [/^\/channel\/(UC[A-Za-z0-9_-]{22})$/, (m) => ({ title: "Channel", bare: true, loading: "Loading the channel from YouTube…", view: () => channelView(m[1]) })],
   [/^\/playlist\/(\d{1,12})$/, (m) => ({ title: "Playlist", bare: true, view: () => playlistView(m[1]) })],
 ];

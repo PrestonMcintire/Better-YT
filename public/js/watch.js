@@ -15,14 +15,13 @@ export async function watchView(id) {
   const inQueue = playQueue.at(v.id);
   const prefs = app.prefs;
 
-  // ---- the stage: the player, or a way to get the video ----
-  let stage;
-  if (v.inLibrary) {
+  // ---- the stage: the player (downloaded, or streamed through Invidious), or a way to get the video ----
+  const next = () => (inQueue ? playQueue.next() : null);
+  const prev = () => (inQueue ? playQueue.prev() : null);
+  async function makePlayer(src) {
     const { segments } = await api("GET", `/api/videos/${v.id}/segments`).catch(() => ({ segments: [] }));
-    const next = () => (inQueue ? playQueue.next() : null);
-    const prev = () => (inQueue ? playQueue.prev() : null);
-    const player = createPlayer({
-      src: `/media/video/${v.id}`,
+    return createPlayer({
+      src,
       poster: v.thumb,
       startAt: data.progress && !data.progress.completed ? data.progress.position : 0,
       segments,
@@ -38,9 +37,37 @@ export async function watchView(id) {
         if (prefs.autoplay && data.upNext[0]) countdown(data.upNext[0]);
       },
     });
-    stage = player.el;
+  }
+  let stage;
+  let streamBar = null;
+  if (v.inLibrary) {
+    stage = (await makePlayer(`/media/video/${v.id}`)).el;
   } else {
-    stage = notSavedStage(v);
+    const live = v.queue === "waiting" || v.queue === "downloading" ? { available: false } : await api("GET", `/api/stream/${v.id}`).catch(() => ({ available: false }));
+    if (live.available) {
+      const f = live.formats[0];
+      const player = await makePlayer(`/media/stream/${v.id}?itag=${encodeURIComponent(f.itag)}`);
+      stage = player.el;
+      // If Invidious can't deliver it after all, offer the download instead.
+      player.video.addEventListener("error", () => {
+        if (!stage.isConnected) return;
+        const fallback = notSavedStage(v, "Streaming didn’t work for this video.");
+        stage.replaceWith(fallback);
+        stage = fallback;
+        streamBar?.remove();
+      }, { once: true });
+      const keep = app.account.role === "guest" ? null : h("button", { class: "btn pill" }, icon("download", 18), "Download");
+      keep?.addEventListener("click", async () => {
+        try {
+          const r = await api("POST", "/api/downloads", { items: [{ id: v.id, title: v.title }], storage: "keep" });
+          keep.disabled = true;
+          keep.replaceChildren(icon("check", 18), r.added ? "Downloading" : "Already queued");
+        } catch (err) { toast(err.message); }
+      });
+      streamBar = h("div", { class: "stream-bar" }, h("span", { class: "mono" }, `Streaming through Invidious${f.label ? ` · ${f.label}` : ""}. Not saved on your server.`), h("span", { class: "spacer" }), keep);
+    } else {
+      stage = notSavedStage(v);
+    }
   }
 
   // ---- autoplay countdown ----
@@ -95,7 +122,7 @@ export async function watchView(id) {
   drawQueue();
 
   return h("div", { class: "watch-layout" },
-    h("div", { class: "watch" }, stage,
+    h("div", { class: "watch" }, stage, streamBar,
       h("h1", { class: "watch-title" }, v.title),
       h("div", { class: "toolbar watch-actions" },
         ch ? channelChip(ch) : v.channel ? h("span", null, v.channel) : null, ch ? subscribeButton(ch) : null,
@@ -106,7 +133,7 @@ export async function watchView(id) {
       data.upNext.length ? data.upNext.map((x) => videoCard(x)) : h("p", { class: "muted" }, "Download more videos to see them here.")));
 }
 
-function notSavedStage(v) {
+function notSavedStage(v, why = "") {
   const note = h("p", { class: "muted" });
   const error = h("p", { class: "error", role: "alert" });
   const btn = h("button", { class: "btn primary" }, "Download and play");
@@ -123,7 +150,7 @@ function notSavedStage(v) {
   if (app.account.role === "guest") { btn.hidden = true; note.textContent = "Ask someone who can download to add it."; }
   if (v.queue === "waiting" || v.queue === "downloading") { btn.hidden = true; poll(); every(2000, poll); }
   return h("div", { class: "player not-saved" }, v.thumb ? h("img", { src: v.thumb, alt: "" }) : null,
-    h("div", { class: "not-saved-body" }, h("strong", null, "Not on your server yet"), btn, note, error));
+    h("div", { class: "not-saved-body" }, h("strong", null, "Not on your server yet"), why ? h("span", { class: "muted" }, why) : null, btn, note, error));
 }
 
 function commentsSection(id) {

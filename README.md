@@ -74,6 +74,21 @@ crontab -e
 
 With the cron job, pressing Install in the app is picked up within ten minutes; "Update overnight" installs new releases between 2 and 5 am. While the repository is private, set `BETTER_YT_UPDATE_TOKEN` (a GitHub token that can read it) for the check to work.
 
+## Streaming with Invidious (optional)
+
+Plays videos that aren't on your server straight away, without downloading them, through your own Invidious and invidious-companion. Better-YT never contacts any other instance.
+
+1. In `.env`, set `INVIDIOUS_COMPANION_KEY` and `INVIDIOUS_HMAC_KEY` to two different random strings (`pwgen 16 1`).
+2. Start everything with the streaming profile:
+
+   ```bash
+   docker compose --profile streaming up -d
+   ```
+
+3. In Server settings → Network, enter `http://invidious:3000`, press Test, then turn streaming on.
+
+Streams are single files that browsers play directly, usually 360p and sometimes 720p; press Download on the video page for full quality. If streaming fails for a video, the page offers the download instead. Not yet tried against a real Invidious.
+
 ## Testing the layout in Jellyfin or Plex
 
 ```bash

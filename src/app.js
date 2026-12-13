@@ -23,6 +23,7 @@ const { createSnapshots, createExporter, registerBackup } = require("./backup");
 const { registerUpdates } = require("./updates");
 const { createCleanup, registerCleanup } = require("./cleanup");
 const { createYtdlpInstaller, registerYtdlp } = require("./ytdlp-install");
+const { createInvidious, registerInvidious } = require("./invidious");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
@@ -259,6 +260,8 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   registerCleanup({ router, cleanup, admin });
   const installer = createYtdlpInstaller({ config, settings, log, autoCheck });
   registerYtdlp({ router, config, settings, installer, admin });
+  const invidious = createInvidious({ settings, log });
+  registerInvidious({ router, settings, invidious, signedIn, admin, log });
 
   const lists = registerLists({ router, db, config, library, downloads, signedIn, canDownload });
   const importer = createImporter({ db, config, library, settings, accounts, log, sleep });
@@ -297,6 +300,12 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
         const image = await mediaFile(pathname);
         if (image === null) throw new H.HttpError(404, "Not found.");
         if (image) return sendMedia(req, res, image, "image/jpeg");
+      }
+      const stream = /^\/media\/stream\/([A-Za-z0-9_-]{11})$/.exec(pathname);
+      if (stream) {
+        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
+        if (!invidious.enabled()) throw new H.HttpError(404, "Streaming is turned off.");
+        return await invidious.relay(req, res, stream[1], url.searchParams.get("itag") || "");
       }
       const media = /^\/media\/(video|thumb)\/([A-Za-z0-9_-]{11})$/.exec(pathname);
       if (media) {

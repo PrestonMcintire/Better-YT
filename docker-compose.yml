@@ -16,3 +16,65 @@ services:
       - "${BETTER_YT_MEDIA:-./media}:/media"
     environment:
       TRUST_PROXY: "${TRUST_PROXY:-0}"
+
+  # ---- Optional: streaming with Invidious ---------------------------------
+  # Plays videos without downloading them. Off unless started with:
+  #   docker compose --profile streaming up -d
+  # then set http://invidious:3000 in Server settings > Network.
+  # Set INVIDIOUS_COMPANION_KEY and INVIDIOUS_HMAC_KEY in .env first: two
+  # different random strings of at least 16 characters (pwgen 16 1).
+  # Nothing here is reachable from outside Docker; Better-YT passes streams on.
+  invidious:
+    image: quay.io/invidious/invidious:latest
+    profiles: ["streaming"]
+    restart: unless-stopped
+    environment:
+      INVIDIOUS_CONFIG: |
+        db:
+          dbname: invidious
+          user: kemal
+          password: kemal
+          host: invidious-db
+          port: 5432
+        check_tables: true
+        invidious_companion:
+          - private_url: "http://companion:8282/companion"
+        invidious_companion_key: "${INVIDIOUS_COMPANION_KEY:-}"
+        hmac_key: "${INVIDIOUS_HMAC_KEY:-}"
+    healthcheck:
+      test: wget -nv --tries=1 --spider http://127.0.0.1:3000/api/v1/stats || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 2
+    depends_on:
+      - invidious-db
+      - companion
+
+  companion:
+    image: quay.io/invidious/invidious-companion:latest
+    profiles: ["streaming"]
+    restart: unless-stopped
+    environment:
+      SERVER_SECRET_KEY: "${INVIDIOUS_COMPANION_KEY:-}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - companioncache:/var/tmp/youtubei.js:rw
+
+  invidious-db:
+    image: docker.io/library/postgres:14
+    profiles: ["streaming"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: invidious
+      POSTGRES_USER: kemal
+      POSTGRES_PASSWORD: kemal
+    volumes:
+      - invidiousdb:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kemal -d invidious"]
+
+volumes:
+  companioncache:
+  invidiousdb:

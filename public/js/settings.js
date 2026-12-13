@@ -117,14 +117,14 @@ const PANELS = {
       row("Wait between downloads", "Pausing keeps the pattern from looking automated.", h("div", { class: "toolbar" }, h("label", { class: "field inline" }, "Seconds", delay), h("label", { class: "field inline" }, "± random", jitter), saveTiming)), err),
       await ytdlpSection(), await cookiesSection()];
   },
-  network(s, put) {
+  async network(s, put) {
     const proxy = h("input", { class: "input slim wide", value: s.proxy, placeholder: "socks5://gluetun:1080", "aria-label": "Proxy address" });
     const err = h("span", { class: "error" });
     const save = h("button", { class: "btn" }, "Save");
     save.addEventListener("click", () => busy(save, err, async () => { await put({ proxy: proxy.value }); toast(proxy.value ? "YouTube traffic now goes through the proxy" : "Proxy turned off"); }));
-    return section("Network",
-      row("Proxy for YouTube", "Send downloads and lookups through a proxy, such as a Gluetun VPN container. Leave empty to connect directly.", h("div", { class: "toolbar" }, proxy, save)), err,
-      row("Streaming with Invidious", "Playing videos without downloading them arrives in a later update.", h("span", { class: "mono" }, "Not available yet")));
+    return [section("Network",
+      row("Proxy for YouTube", "Send downloads and lookups through a proxy, such as a Gluetun VPN container. Leave empty to connect directly.", h("div", { class: "toolbar" }, proxy, save)), err),
+      await streamingSection()];
   },
   async users() {
     const { users } = await api("GET", "/api/users");
@@ -589,4 +589,29 @@ async function cleanupSection() {
           if (await dialog("Delete it now?", `${p.title} and its files are deleted.`, [{ label: "Cancel", value: false }, { label: "Delete", value: true, primary: true, danger: true }])) { await api("POST", `/api/cleanup/${p.id}/delete`, {}); reloadPage(); }
         } }, "Delete now")))))
       : h("p", { class: "muted" }, "Nothing. When the cache is over its limit, the least recently used videos show here a day before they’re deleted. Watching or keeping one saves it."));
+}
+
+async function streamingSection() {
+  const c = await api("GET", "/api/invidious");
+  const url = h("input", { class: "input slim wide", value: c.url, placeholder: "http://invidious:3000", "aria-label": "Invidious address" });
+  const result = h("p", { class: "mono" });
+  const err = h("span", { class: "error" });
+  const test = h("button", { class: "btn" }, "Test");
+  test.addEventListener("click", () => busy(test, err, async () => {
+    result.textContent = "Testing…";
+    result.className = "mono";
+    const r = await api("POST", "/api/invidious/test", { url: url.value });
+    result.textContent = r.ok ? `Invidious answered${r.version ? ` (version ${r.version})` : ""}.` : `It didn’t work: ${r.error}`;
+    result.className = r.ok ? "ok" : "error";
+  }));
+  const save = h("button", { class: "btn" }, "Save");
+  save.addEventListener("click", () => busy(save, err, async () => { await api("PUT", "/api/invidious", { url: url.value }); toast("Saved"); }));
+  return section("Streaming with Invidious",
+    h("p", { class: "muted" }, "Play videos that aren’t on your server straight away, without downloading them. It needs your own Invidious with invidious-companion; start them with the “streaming” profile in docker-compose.yml (see the README). Better-YT only talks to this address. Streams are usually 360p, sometimes 720p; download a video for full quality. If streaming fails, the video page offers the download instead."),
+    row("Invidious address", "As Better-YT reaches it. In the same Docker Compose file this is http://invidious:3000.", h("div", { class: "toolbar" }, url, test, save)),
+    result, err,
+    row("Stream videos that aren’t downloaded", c.url ? "Turn off to always download first." : "Enter and save the address first.",
+      toggleButton(c.enabled, "Stream videos that aren’t downloaded", async (on) => {
+        await api("PUT", "/api/invidious", { url: url.value, enabled: on });
+      })));
 }

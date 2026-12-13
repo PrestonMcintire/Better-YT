@@ -7,17 +7,39 @@ const { createAccounts } = require("./accounts");
 const { settings: createSettings, transaction } = require("./db");
 const { createSetupGate, systemChecks, cleanSettings } = require("./setup");
 const H = require("./http");
+const fs = require("node:fs");
+const { createLibrary } = require("./library");
+const { createDownloads } = require("./downloads");
+const { parseLink, VIDEO_ID } = require("./lib/links");
+const ytdlp = require("./ytdlp");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
 const SIGN_IN_WINDOW_MS = 15 * 60 * 1000;
 
-function createApp({ config, db, log = console.log }) {
+function createApp({ config, db, log = console.log, sleep }) {
   const accounts = createAccounts(db);
   const settings = createSettings(db);
   const gate = createSetupGate({ log });
   const router = H.createRouter();
   const failures = new Map();
+  const library = createLibrary({ db, config });
+  const downloads = createDownloads({ db, config, library, log, sleep });
+
+  function signedIn(req) {
+    if (!req.account) throw new H.HttpError(401, "Sign in to continue.");
+    return req.account;
+  }
+  function canDownload(req) {
+    const a = signedIn(req);
+    if (a.role === "guest") throw new H.HttpError(403, "Guests can’t download videos.");
+    return a;
+  }
+  function admin(req) {
+    const a = signedIn(req);
+    if (a.role !== "admin") throw new H.HttpError(403, "Only admins can do that.");
+    return a;
+  }
 
   const configured = () => accounts.count() > 0;
   if (!configured()) gate.issue();
@@ -117,9 +139,103 @@ function createApp({ config, db, log = console.log }) {
     return { account: req.account };
   });
 
+  // ---- library and downloads ----------------------------------------------
+
+  router.post("/api/links/resolve", async (req) => {
+    canDownload(req);
+    const { text } = await H.readJson(req);
+    const link = parseLink(text);
+    if (!link) throw new H.HttpError(400, "That isn’t a YouTube video, playlist or channel link.");
+    if (link.kind === "video") return { ...link, inLibrary: library.has(link.id) };
+    try {
+      const list = await ytdlp.listEntries(config, link.url);
+      return { kind: link.kind, id: link.id, title: list.title, count: list.entries.length, entries: list.entries };
+    } catch (err) {
+      throw new H.HttpError(502, err.message);
+    }
+  });
+
+  router.post("/api/downloads", async (req) => {
+    const account = canDownload(req);
+    const body = await H.readJson(req);
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 5000)
+      .filter((it) => it && VIDEO_ID.test(it.id))
+      .map((it) => ({ id: it.id, title: typeof it.title === "string" ? it.title.slice(0, 300) : null }));
+    if (!items.length) throw new H.HttpError(400, "Nothing to download.");
+    return downloads.add(items, { storage: body.storage === "cache" ? "cache" : "keep", addedBy: account.id });
+  });
+
+  router.get("/api/downloads", (req) => (signedIn(req), downloads.state()));
+  router.get("/api/downloads/summary", (req) => (signedIn(req), downloads.summary()));
+
+  function ownOrAdmin(req) {
+    const a = canDownload(req);
+    const row = db.prepare("SELECT added_by FROM downloads WHERE id = ?").get(Number(req.params.id));
+    if (!row) throw new H.HttpError(404, "That download no longer exists.");
+    if (a.role !== "admin" && row.added_by !== a.id) throw new H.HttpError(403, "Only admins can change other people’s downloads.");
+  }
+  router.post("/api/downloads/:id/retry", (req) => (ownOrAdmin(req), { ok: downloads.retry(req.params.id) }));
+  router.post("/api/downloads/:id/cancel", (req) => (ownOrAdmin(req), downloads.cancel(req.params.id), { ok: true }));
+  router.delete("/api/downloads/:id", (req) => (ownOrAdmin(req), { ok: downloads.remove(req.params.id) }));
+
+  router.post("/api/downloads/reorder", async (req) => {
+    admin(req);
+    const { ids } = await H.readJson(req);
+    if (!Array.isArray(ids)) throw new H.HttpError(400, "Send the new order.");
+    downloads.reorder(ids.slice(0, 10000).map(Number).filter(Number.isInteger));
+    return { ok: true };
+  });
+  router.post("/api/downloads/retry-failed", (req) => (admin(req), { retried: downloads.retryFailed() }));
+  router.post("/api/downloads/clear", async (req) => {
+    admin(req);
+    const { what } = await H.readJson(req);
+    return { removed: downloads.clear(what === "waiting" ? "waiting" : "history") };
+  });
+  router.put("/api/downloads/settings", async (req) => {
+    admin(req);
+    const body = await H.readJson(req);
+    if (body.running !== undefined) downloads.setRunning(body.running);
+    downloads.setTiming(body);
+    return downloads.state();
+  });
+
+  router.get("/api/videos", (req) => {
+    signedIn(req);
+    const url = new URL(req.url, "http://local");
+    return { videos: library.list({ limit: Number(url.searchParams.get("limit")) || 60, offset: Number(url.searchParams.get("offset")) || 0 }) };
+  });
+  router.get("/api/videos/:id", (req) => {
+    signedIn(req);
+    const video = library.get(req.params.id);
+    if (!video) throw new H.HttpError(404, "That video isn’t in your library.");
+    return { video };
+  });
+
+  /** Streams a library file, supporting seeking (HTTP Range). */
+  function sendMedia(req, res, file, type) {
+    let stat;
+    try { stat = fs.statSync(file); } catch { throw new H.HttpError(404, "That file is missing from the media folder."); }
+    const headers = { "Content-Type": type, "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600" };
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+    if (m && (m[1] || m[2])) {
+      let start = m[1] ? Number(m[1]) : Math.max(0, stat.size - Number(m[2]));
+      let end = m[1] && m[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1;
+      if (start > end || start >= stat.size) {
+        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        return res.end();
+      }
+      res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${stat.size}`, "Content-Length": end - start + 1 });
+      return req.method === "HEAD" ? res.end() : fs.createReadStream(file, { start, end }).pipe(res);
+    }
+    res.writeHead(200, { ...headers, "Content-Length": stat.size });
+    return req.method === "HEAD" ? res.end() : fs.createReadStream(file).pipe(res);
+  }
+
+  const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
+
   // ---- request handling ---------------------------------------------------
 
-  return async function handle(req, res) {
+  async function handle(req, res) {
     H.securityHeaders(res);
     const url = new URL(req.url, "http://local");
     const { pathname } = url;
@@ -137,6 +253,14 @@ function createApp({ config, db, log = console.log }) {
         return;
       }
       if (req.method !== "GET" && req.method !== "HEAD") throw new H.HttpError(405, "Method not allowed.");
+      const media = /^\/media\/(video|thumb)\/([A-Za-z0-9_-]{11})$/.exec(pathname);
+      if (media) {
+        if (!accounts.fromSession(H.parseCookies(req.headers.cookie)[COOKIE])) throw new H.HttpError(401, "Sign in to continue.");
+        const file = library.filePath(media[2], media[1]);
+        if (!file) throw new H.HttpError(404, "Not found.");
+        const type = media[1] === "thumb" ? "image/jpeg" : MEDIA_TYPES[file.split(".").pop()] || "application/octet-stream";
+        return sendMedia(req, res, file, type);
+      }
       if (pathname !== "/" && H.serveStatic(config.publicDir, req, res, pathname)) return;
       if (path.extname(pathname)) throw new H.HttpError(404, "Not found.");
       // Every page is drawn by the browser app.
@@ -147,7 +271,10 @@ function createApp({ config, db, log = console.log }) {
       if (res.headersSent) return res.end();
       H.sendJson(res, status, { error: status === 500 ? "Something went wrong on the server." : err.message });
     }
-  };
+  }
+
+  handle.close = () => downloads.close();
+  return handle;
 }
 
 module.exports = { createApp, COOKIE };

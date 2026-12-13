@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+/**
+ * Stands in for yt-dlp in tests. Writes the same files the real one would
+ * for the arguments Better-YT passes. FAKE_YTDLP_MODE: ok | fail | slow.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const mode = process.env.FAKE_YTDLP_MODE || "ok";
+const url = args[args.indexOf("--") + 1] || "";
+
+if (args.includes("--flat-playlist")) {
+  process.stdout.write(JSON.stringify({ title: "Sample playlist", entries: [{ id: "aaaaaaaaaa1", title: "First" }, { id: "aaaaaaaaaa2", title: "Second" }, { id: "not-an-id", title: "Bad" }] }));
+  process.exit(0);
+}
+if (mode === "fail") {
+  process.stderr.write("WARNING: noise\nERROR: [youtube] abc: Sign in to confirm you're not a bot\n");
+  process.exit(1);
+}
+
+const templates = {};
+for (let i = 0; i < args.length; i++) {
+  if (args[i] !== "-o") continue;
+  const v = args[i + 1];
+  const m = /^(thumbnail|infojson):(.*)$/.exec(v);
+  templates[m ? m[1] : "video"] = m ? m[2] : v;
+}
+const id = new URL(url).searchParams.get("v");
+
+function finish() {
+  console.log("byt-progress 500 1000 NA");
+  console.log("byt-progress 1000 1000 NA");
+  fs.writeFileSync(templates.video.replace("%(ext)s", "mp4"), "fake video " + id);
+  fs.writeFileSync(templates.thumbnail.replace("%(ext)s", "jpg"), "fake jpg");
+  fs.writeFileSync(templates.infojson + ".info.json", JSON.stringify({
+    id,
+    title: `Video ${id} / with: odd <chars>`,
+    description: "A test video.",
+    channel: process.env.FAKE_CHANNEL || "Bench Lab",
+    channel_id: "UCbenchLabTest0000000001",
+    upload_date: process.env.FAKE_DATE || "20260312",
+    duration: 125,
+    formats: [{ huge: true }],
+    comments: args.includes("--write-comments") ? [{ id: "c1", text: "nice" }] : undefined,
+    webpage_url: url,
+  }));
+  process.exit(0);
+}
+
+if (mode === "slow") setTimeout(finish, 3000);
+else finish();

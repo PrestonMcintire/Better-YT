@@ -14,7 +14,8 @@ async function start() {
   const config = load({ BETTER_YT_DATA_DIR: path.join(dir, "data"), BETTER_YT_MEDIA_DIR: path.join(dir, "media"), BETTER_YT_OFFLINE: "1" });
   const database = db.open(config.dbFile);
   const lines = [];
-  const server = http.createServer(createApp({ config, db: database, log: (l) => lines.push(l) }));
+  const app = createApp({ config, db: database, log: (l) => lines.push(l) });
+  const server = http.createServer(app);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = "";
@@ -30,7 +31,7 @@ async function start() {
     return { status: res.status, headers: res.headers, body: type.includes("json") ? await res.json() : await res.text() };
   }
   const code = () => /setup code: (\S+)/.exec(lines.join("\n"))?.[1];
-  const stop = () => new Promise((r) => server.close(() => (database.close(), fs.rmSync(dir, { recursive: true }), r())));
+  const stop = async () => { await app.close(); await new Promise((r) => server.close(r)); database.close(); fs.rmSync(dir, { recursive: true, force: true }); };
   return { call, code, lines, stop, forgetCookie: () => (cookie = ""), config };
 }
 

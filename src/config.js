@@ -21,6 +21,8 @@ function load(env = process.env) {
     trustProxy: env.TRUST_PROXY === "1",
     /** Skip the internet check in tests and offline development. */
     offline: env.BETTER_YT_OFFLINE === "1",
+    /** Optional path to yt-dlp; otherwise data/bin/yt-dlp, then PATH. */
+    ytdlpPath: env.YTDLP_PATH ? path.resolve(env.YTDLP_PATH) : null,
   };
 }
 

@@ -46,6 +46,56 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    id: 2,
+    name: "library and download queue",
+    sql: `
+      CREATE TABLE channels (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        url         TEXT,
+        description TEXT,
+        folder      TEXT NOT NULL UNIQUE,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+      CREATE TABLE videos (
+        id          TEXT PRIMARY KEY,
+        channel_id  TEXT NOT NULL REFERENCES channels(id),
+        title       TEXT NOT NULL,
+        description TEXT,
+        upload_date TEXT,
+        duration    INTEGER,
+        season      INTEGER NOT NULL,
+        episode     INTEGER NOT NULL,
+        file        TEXT NOT NULL UNIQUE,
+        thumb       TEXT,
+        size_bytes  INTEGER,
+        width       INTEGER,
+        height      INTEGER,
+        storage     TEXT NOT NULL CHECK (storage IN ('keep', 'cache')),
+        added_by    INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+        added_at    INTEGER NOT NULL,
+        UNIQUE (channel_id, season, episode)
+      );
+      CREATE INDEX videos_added ON videos(added_at);
+      CREATE TABLE downloads (
+        id          INTEGER PRIMARY KEY,
+        url         TEXT NOT NULL,
+        video_id    TEXT,
+        title       TEXT,
+        storage     TEXT NOT NULL CHECK (storage IN ('keep', 'cache')),
+        status      TEXT NOT NULL CHECK (status IN ('waiting', 'downloading', 'done', 'failed')),
+        position    REAL NOT NULL,
+        progress    REAL,
+        error       TEXT,
+        added_by    INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+        added_at    INTEGER NOT NULL,
+        finished_at INTEGER
+      );
+      CREATE INDEX downloads_status ON downloads(status, position);
+    `,
+  },
 ];
 
 function open(file) {

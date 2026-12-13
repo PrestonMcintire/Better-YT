@@ -26,6 +26,7 @@ Old app: `../Projects/Better-YT`. It is read from and copied, never changed.
 
 - **0** done, except the Jellyfin/Plex check (see Still open).
 - **1** done and tried in a browser, except the Docker image, which hasn't been built yet: Docker Desktop on the dev Mac reported an internal error. Sidebar drag-to-reorder moves to milestone 4 with preferences.
+- **2** done: a real link downloaded, was filed in the TV-show layout, and played in the browser. Still to add: yt-dlp self-install and updates (dev uses an existing copy via YTDLP_PATH), queue schedule and days, drag-to-reorder (up/down buttons for now), cookies.
 
 ## After version 1
 

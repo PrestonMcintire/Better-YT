@@ -7,14 +7,16 @@ const { createApp } = require("./app");
 
 const config = load();
 const database = db.open(config.dbFile);
-const server = http.createServer(createApp({ config, db: database }));
+const app = createApp({ config, db: database });
+const server = http.createServer(app);
 
 server.listen(config.port, config.host, () => {
   console.log(`Better-YT ${config.version} is running on http://${config.host}:${config.port}`);
 });
 
 function stop() {
-  server.close(() => {
+  server.close(async () => {
+    await app.close();
     database.close();
     process.exit(0);
   });

@@ -226,21 +226,188 @@
     { path: "/playlists", label: "Playlists", icon: "playlists" },
     { path: "/clips", label: "Clips", icon: "clips" },
   ];
+  const placeholder = (title, empty, text, extra = {}) => ({ title, ...extra, view: () => emptyState(empty, text) });
   const PAGES = {
-    "/": { title: "Home", empty: "Nothing here yet", text: "Downloading videos arrives in the next part of the build. Once it does, paste a YouTube link into the search box to save your first video." },
-    "/subscriptions": { title: "Subscriptions", empty: "No subscriptions yet", text: "Channels you subscribe to will appear here." },
-    "/watch-later": { title: "Watch later", empty: "Nothing saved for later", text: "Videos here are never deleted by cleanup." },
-    "/liked": { title: "Liked", empty: "No liked videos yet", text: "Videos you like will appear here." },
-    "/playlists": { title: "Playlists", empty: "No playlists yet", text: "Your playlists will appear here." },
-    "/clips": { title: "Clips", empty: "No clips yet", text: "Clips you cut from videos will appear here." },
-    "/queue": { title: "Queue", empty: "Nothing downloading", text: "Downloads and their progress will appear here." },
-    "/preferences": { title: "Preferences", empty: "Coming soon", text: "Your personal settings arrive in a later part of the build." },
-    "/settings": { title: "Server settings", empty: "Coming soon", text: "Server settings arrive in a later part of the build.", admin: true },
+    "/": { title: "Home", view: homeView },
+    "/add": { title: "Add from YouTube", view: addView },
+    "/queue": { title: "Queue", view: queueView },
+    "/search": { title: "Search", view: () => emptyState("Search is coming", "Searching your library and YouTube arrives in the next part of the build. You can already paste a YouTube link into the search box.") },
+    "/subscriptions": placeholder("Subscriptions", "No subscriptions yet", "Channels you subscribe to will appear here."),
+    "/watch-later": placeholder("Watch later", "Nothing saved for later", "Videos here are never deleted by cleanup."),
+    "/liked": placeholder("Liked", "No liked videos yet", "Videos you like will appear here."),
+    "/playlists": placeholder("Playlists", "No playlists yet", "Your playlists will appear here."),
+    "/clips": placeholder("Clips", "No clips yet", "Clips you cut from videos will appear here."),
+    "/preferences": placeholder("Preferences", "Coming soon", "Your personal settings arrive in a later part of the build."),
+    "/settings": placeholder("Server settings", "Coming soon", "Server settings arrive in a later part of the build.", { admin: true }),
   };
+
+  /** Each page render gets a lifetime; listeners and timers end with it. */
+  let life = new AbortController();
+  function every(ms, fn) {
+    const t = setInterval(fn, ms);
+    life.signal.addEventListener("abort", () => clearInterval(t), { once: true });
+  }
+
+  const emptyState = (title, text, ...extra) => h("div", { class: "empty" }, h("h2", null, title), h("p", { class: "muted" }, text), extra);
+  const isLink = (text) => /(^|\/\/|\.)(youtube\.com|youtu\.be)\/|^@[\w.-]{3,}$/i.test(text.trim());
+
+  function duration(sec) {
+    if (!Number.isFinite(sec)) return "";
+    const h_ = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s_ = Math.floor(sec % 60);
+    return (h_ ? `${h_}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(s_).padStart(2, "0")}`;
+  }
+
+  function videoCard(v) {
+    const thumb = h("span", { class: "thumb" }, v.thumb ? h("img", { src: v.thumb, alt: "", loading: "lazy" }) : null, v.duration ? h("span", { class: "time" }, duration(v.duration)) : null);
+    return h("a", { class: "card-v", href: `/watch/${v.id}` }, thumb, h("span", { class: "card-title" }, v.title), h("span", { class: "mono" }, v.channel));
+  }
+
+  async function homeView() {
+    const { videos } = await api("GET", "/api/videos");
+    if (!videos.length) return emptyState("Nothing here yet", "Paste a YouTube link into the search box at the top to download your first video.");
+    return h("div", { class: "grid" }, videos.map(videoCard));
+  }
+
+  async function watchView(id) {
+    const { video } = await api("GET", `/api/videos/${encodeURIComponent(id)}`);
+    document.title = `${video.title} · Better-YT`;
+    return h("div", { class: "watch" },
+      h("video", { class: "player", src: `/media/video/${video.id}`, poster: video.thumb, controls: true, autoplay: true, preload: "metadata" }),
+      h("h1", { class: "watch-title" }, video.title),
+      h("p", { class: "mono" }, `${video.channel}${video.duration ? " · " + duration(video.duration) : ""}`),
+      video.description ? h("p", { class: "desc" }, video.description) : null);
+  }
+
+  async function addView() {
+    const text = new URLSearchParams(location.search).get("link") || "";
+    const box = h("div", { class: "card add-card" }, h("p", { class: "muted" }, "Looking up the link…"));
+    const error = h("p", { class: "error", role: "alert" });
+    let info;
+    try {
+      info = await api("POST", "/api/links/resolve", { text });
+    } catch (err) {
+      return emptyState("Couldn’t read that link", err.message);
+    }
+    const keep = h("select", { class: "btn", "aria-label": "What happens to these videos" },
+      h("option", { value: "keep" }, "Keep forever"), h("option", { value: "cache" }, "Can be cleaned up"));
+    const items = info.kind === "video" ? [{ id: info.id }] : info.entries;
+    const done = h("p", { class: "ok", role: "status" });
+    const go_ = h("button", { class: "btn primary" }, info.kind === "video" ? "Download" : `Download all ${items.length}`);
+    go_.addEventListener("click", () => busy(go_, error, async () => {
+      const r = await api("POST", "/api/downloads", { items, storage: keep.value });
+      done.replaceChildren(`Added ${r.added} to the queue${r.skipped ? `, ${r.skipped} already saved or queued` : ""}. `, h("a", { href: "/queue" }, "Open the queue"));
+      go_.disabled = true;
+    }));
+    const heading = info.kind === "video" ? "YouTube video" : `${info.kind === "playlist" ? "Playlist" : "Channel"}: ${info.title || info.id}`;
+    box.replaceChildren(
+      h("h2", null, heading),
+      info.kind === "video"
+        ? h("p", { class: "mono" }, `Video ID ${info.id}`)
+        : h("ul", { class: "mini-list" }, info.entries.slice(0, 8).map((e) => h("li", null, e.title)), info.entries.length > 8 ? h("li", { class: "muted" }, `and ${info.entries.length - 8} more`) : null),
+      info.inLibrary
+        ? h("p", null, "Already in your library. ", h("a", { href: `/watch/${info.id}` }, "Watch it"))
+        : h("div", { class: "toolbar" }, keep, go_),
+      error, done);
+    return box;
+  }
+
+  async function queueView() {
+    const isAdmin = state.account.role === "admin";
+    const wrap = h("div", { class: "queue" });
+    const error = h("p", { class: "error", role: "alert" });
+    const act = (fn) => async () => { error.textContent = ""; try { await fn(); await refresh(); } catch (err) { error.textContent = err.message; } };
+
+    const input = h("textarea", { class: "input area", rows: 3, "aria-label": "YouTube links, one per line", placeholder: "Paste video, playlist or channel links, one per line" });
+    const keep = h("select", { class: "btn", "aria-label": "What happens to these videos" }, h("option", { value: "keep" }, "Keep forever"), h("option", { value: "cache" }, "Can be cleaned up"));
+    const addBtn = h("button", { class: "btn primary" }, "Add to queue");
+    const addNote = h("p", { class: "ok", role: "status" });
+    addBtn.addEventListener("click", () => busy(addBtn, error, async () => {
+      const lines = input.value.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (!lines.length) throw new Error("Paste at least one YouTube link.");
+      const items = [];
+      for (const line of lines) {
+        const r = await api("POST", "/api/links/resolve", { text: line });
+        if (r.kind === "video") items.push({ id: r.id });
+        else items.push(...r.entries);
+      }
+      const r = await api("POST", "/api/downloads", { items, storage: keep.value });
+      addNote.textContent = `Added ${r.added}${r.skipped ? `, ${r.skipped} already saved or queued` : ""}.`;
+      input.value = "";
+      await refresh();
+    }));
+
+    const status = h("span", { class: "mono status" });
+    const toggle = isAdmin ? h("button", { class: "btn primary" }) : null;
+    const upList = h("div", { class: "list" });
+    const history = h("div", { class: "list" });
+    const historyHead = h("div", { class: "section-head" });
+    const timing = isAdmin ? h("details", { class: "card timing" }) : null;
+
+    function row(item, controls) {
+      const pct = item.progress != null ? Math.round(item.progress * 100) : null;
+      return h("div", { class: `q-row ${item.status}` },
+        h("div", { class: "q-text" },
+          h("span", null, item.title),
+          item.status === "downloading" ? h("span", { class: "bar", role: "progressbar", "aria-valuenow": pct ?? 0, "aria-valuemin": 0, "aria-valuemax": 100 }, h("span", { class: "fill", "data-pct": pct ?? 0 })) : null,
+          item.error ? h("span", { class: `mono ${item.status === "failed" ? "error" : ""}` }, item.error) : item.status === "done" ? h("span", { class: "mono" }, "Downloaded") : null),
+        h("div", { class: "q-actions" }, controls));
+    }
+
+    async function refresh() {
+      const q = await api("GET", "/api/downloads");
+      status.textContent = !q.running ? "Stopped" : q.current ? "Downloading" : q.waiting.length ? "Waiting between downloads" : "Idle";
+      status.dataset.state = q.running ? "on" : "off";
+      if (toggle) {
+        toggle.textContent = q.running ? "Stop" : "Start";
+        toggle.onclick = act(() => api("PUT", "/api/downloads/settings", { running: !q.running }));
+      }
+      const up = [];
+      if (q.current) up.push(row(q.current, h("button", { class: "btn", onClick: act(() => api("POST", `/api/downloads/${q.current.id}/cancel`, {})) }, "Cancel")));
+      q.waiting.forEach((w, i) => up.push(row(w, [
+        isAdmin && i > 0 ? h("button", { class: "icon-btn", "aria-label": `Move ${w.title} up`, onClick: act(() => { const ids = q.waiting.map((x) => x.id); [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; return api("POST", "/api/downloads/reorder", { ids }); }) }, "↑") : null,
+        h("button", { class: "icon-btn", "aria-label": `Remove ${w.title}`, onClick: act(() => api("DELETE", `/api/downloads/${w.id}`)) }, "×"),
+      ])));
+      upList.replaceChildren(...(up.length ? up : [h("p", { class: "muted" }, "Nothing waiting. Paste links above, or a link into the search box.")]));
+      for (const fill of upList.querySelectorAll(".fill")) fill.style.width = `${fill.dataset.pct}%`;
+
+      const failed = q.history.filter((x) => x.status === "failed").length;
+      historyHead.replaceChildren(h("h2", null, `History · ${q.history.length}`),
+        isAdmin ? h("div", { class: "toolbar" },
+          failed ? h("button", { class: "btn", onClick: act(() => api("POST", "/api/downloads/retry-failed", {})) }, `Retry failed (${failed})`) : null,
+          q.history.length ? h("button", { class: "btn", onClick: act(() => api("POST", "/api/downloads/clear", { what: "history" })) }, "Clear") : null) : null);
+      history.replaceChildren(...q.history.map((x) => row(x, [
+        x.status === "failed" ? h("button", { class: "btn", onClick: act(() => api("POST", `/api/downloads/${x.id}/retry`, {})) }, "Retry") : null,
+        x.status === "done" && x.videoId ? h("a", { class: "btn", href: `/watch/${x.videoId}` }, "Watch") : null,
+        h("button", { class: "icon-btn", "aria-label": `Remove ${x.title} from history`, onClick: act(() => api("DELETE", `/api/downloads/${x.id}`)) }, "×"),
+      ])));
+      if (timing && !timing.dataset.ready) {
+        timing.dataset.ready = "1";
+        const delay = h("input", { class: "input small", type: "number", min: 0, value: q.delaySeconds, "aria-label": "Wait between downloads, in seconds" });
+        const jitter = h("input", { class: "input small", type: "number", min: 0, value: q.jitterSeconds, "aria-label": "Random extra, in seconds" });
+        const save = h("button", { class: "btn" }, "Save");
+        save.addEventListener("click", act(() => api("PUT", "/api/downloads/settings", { delaySeconds: delay.value, jitterSeconds: jitter.value })));
+        timing.append(h("summary", null, "Timing"),
+          h("p", { class: "muted" }, "Pausing between downloads keeps the pattern from looking automated."),
+          h("div", { class: "toolbar" }, h("label", { class: "field inline" }, "Wait (seconds)", delay), h("label", { class: "field inline" }, "Random extra ±", jitter), save));
+      }
+    }
+
+    wrap.append(
+      h("div", { class: "section-head" }, status, toggle),
+      h("div", { class: "card" }, input, h("div", { class: "toolbar" }, keep, h("span", { class: "spacer" }), addBtn), addNote),
+      error,
+      h("h2", null, "Up next"), upList,
+      timing,
+      historyHead, history);
+    await refresh();
+    every(1500, () => refresh().catch(() => {}));
+    return wrap;
+  }
 
   function menuButton(button, buildMenu) {
     const wrap = h("div", { class: "menu-wrap" }, button);
     let menu = null;
+    const opts = { signal: life.signal };
     const close = () => { if (menu) { menu.remove(); menu = null; button.setAttribute("aria-expanded", "false"); } };
     button.setAttribute("aria-expanded", "false");
     button.addEventListener("click", (e) => {
@@ -251,23 +418,26 @@
       wrap.append(menu);
       button.setAttribute("aria-expanded", "true");
     });
-    document.addEventListener("byt:close-menus", close);
-    document.addEventListener("click", (e) => { if (menu && !wrap.contains(e.target)) close(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    document.addEventListener("byt:close-menus", close, opts);
+    document.addEventListener("click", (e) => { if (menu && !wrap.contains(e.target)) close(); }, opts);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, opts);
     return wrap;
   }
 
   function go(path) {
-    if (location.pathname !== path) history.pushState(null, "", path);
+    if (location.pathname + location.search !== path) history.pushState(null, "", path);
     shell();
   }
 
   function shell() {
+    life.abort();
+    life = new AbortController();
     const account = state.account;
     const isAdmin = account.role === "admin";
     let path = location.pathname;
-    if (!PAGES[path] || (PAGES[path].admin && !isAdmin)) path = "/";
-    const page = PAGES[path];
+    const watch = /^\/watch\/([A-Za-z0-9_-]{11})$/.exec(path);
+    let page = watch ? { title: "Watch", view: () => watchView(watch[1]) } : PAGES[path];
+    if (!page || (page.admin && !isAdmin)) { path = "/"; page = PAGES["/"]; }
     document.title = `${page.title} · Better-YT`;
 
     const collapsed = localStorage.getItem("byt.sidebar") === "collapsed";
@@ -293,17 +463,39 @@
       h("div", { class: "menu", role: "menu" },
         h("p", { class: "note" }, account.name, h("br"), h("span", { class: "mono" }, account.email)),
         h("a", { href: "/preferences", role: "menuitem", onClick: close }, "Preferences"),
-        h("button", { role: "menuitem", onClick: async () => { close(); await api("POST", "/api/auth/sign-out", {}); state.account = null; history.replaceState(null, "", "/"); start(); } }, "Sign out")));
+        h("button", { role: "menuitem", onClick: async () => { close(); await api("POST", "/api/auth/sign-out", {}); state.account = null; life.abort(); history.replaceState(null, "", "/"); start(); } }, "Sign out")));
 
-    const search = h("input", { class: "search", type: "search", "aria-label": "Search", placeholder: "Search or paste a link", disabled: true, title: "Search arrives in a later part of the build" });
+    const search = h("input", { class: "search", type: "search", name: "q", "aria-label": "Search or paste a YouTube link", placeholder: "Search or paste a link", value: path === "/add" ? new URLSearchParams(location.search).get("link") || "" : "" });
+    const searchForm = h("form", { class: "search-form", role: "search" }, search);
+    searchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = search.value.trim();
+      if (!text) return;
+      go(isLink(text) ? `/add?link=${encodeURIComponent(text)}` : `/search?q=${encodeURIComponent(text)}`);
+    });
+    search.addEventListener("paste", () => setTimeout(() => { if (isLink(search.value)) searchForm.requestSubmit(); }, 0));
 
-    const main = h("main", { class: "main", id: "main" },
-      h("div", { class: "page-head" }, h("h1", null, page.title)),
-      h("div", { class: "empty" }, h("h2", null, page.empty), h("p", { class: "muted" }, page.text)));
+    const badge = h("span", { class: "badge", hidden: true });
+    const queueLink = h("a", { class: "icon-btn queue-link", href: "/queue", "aria-label": "Download queue", title: "Download queue" }, icon("queue"), badge);
+    const updateBadge = () => api("GET", "/api/downloads/summary").then((s) => {
+      const n = (s.active ? 1 : 0) + s.waiting;
+      badge.hidden = !n && !s.failed;
+      badge.textContent = s.failed && !n ? "!" : String(n);
+      badge.classList.toggle("bad", Boolean(s.failed));
+      queueLink.setAttribute("aria-label", `Download queue: ${n} downloading or waiting${s.failed ? `, ${s.failed} failed` : ""}`);
+    }).catch(() => {});
+    updateBadge();
+    every(5000, updateBadge);
+
+    const content = h("div", { class: "page-body" }, h("p", { class: "muted" }, "Loading…"));
+    const main = h("main", { class: "main", id: "main" }, watch ? null : h("div", { class: "page-head" }, h("h1", null, page.title)), content);
+    const thisLife = life;
+    Promise.resolve().then(() => page.view()).then(
+      (view) => { if (!thisLife.signal.aborted) content.replaceChildren(view); },
+      (err) => { if (!thisLife.signal.aborted) content.replaceChildren(emptyState("Something went wrong", err.message)); });
 
     render(h("div", { class: "shell" },
-      h("header", { class: "topbar" }, toggleNav, logo({ href: "/", "aria-label": "Better-YT home" }), search, h("div", { class: "spacer" }),
-        h("a", { class: "icon-btn", href: "/queue", "aria-label": "Download queue", title: "Download queue" }, icon("queue")), bell, avatar),
+      h("header", { class: "topbar" }, toggleNav, logo({ href: "/", "aria-label": "Better-YT home" }), searchForm, h("div", { class: "spacer" }), queueLink, bell, avatar),
       h("div", { class: "body" }, sidebar, main)));
   }
 

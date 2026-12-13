@@ -167,6 +167,30 @@ const MIGRATIONS = [
       ALTER TABLE channel_videos ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    id: 5,
+    name: "imports",
+    sql: `
+      CREATE TABLE imports (
+        id         INTEGER PRIMARY KEY,
+        source     TEXT NOT NULL CHECK (source IN ('folder', 'old')),
+        path       TEXT NOT NULL UNIQUE,
+        thumb      TEXT,
+        info_path  TEXT,
+        sidecars   TEXT,
+        video_id   TEXT,
+        old_id     TEXT,
+        playlist   TEXT,
+        info       TEXT NOT NULL DEFAULT '{}',
+        extra      TEXT NOT NULL DEFAULT '{}',
+        status     TEXT NOT NULL CHECK (status IN ('needs-id', 'lookup', 'ready', 'failed', 'done', 'skipped')),
+        error      TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX imports_status ON imports(status);
+    `,
+  },
 ];
 
 function open(file) {

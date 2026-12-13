@@ -17,6 +17,7 @@ const { registerViewing, createCache } = require("./viewing");
 const { registerLists } = require("./lists");
 const { registerPeople } = require("./people");
 const { registerExtras } = require("./extras");
+const { createImporter, registerImport } = require("./importer");
 
 const COOKIE = "byt_session";
 const SIGN_IN_LIMIT = 10;
@@ -244,7 +245,9 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
 
   const mediaFile = registerViewing({ router, db, config, library, downloads, channels, signedIn, canDownload, log });
 
-  registerLists({ router, db, config, library, downloads, signedIn, canDownload });
+  const lists = registerLists({ router, db, config, library, downloads, signedIn, canDownload });
+  const importer = createImporter({ db, config, library, settings, accounts, log, sleep });
+  registerImport({ router, db, importer, lists, admin });
   registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
   registerExtras({ router, db, config, library, signedIn, cache: createCache(db), log });
 
@@ -299,6 +302,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
 
   handle.close = () => (channels.close(), downloads.close());
   handle.channels = channels;
+  handle.importer = importer;
   return handle;
 }
 

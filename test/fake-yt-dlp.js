@@ -10,6 +10,18 @@ const args = process.argv.slice(2);
 const mode = process.env.FAKE_YTDLP_MODE || "ok";
 const url = args[args.indexOf("--") + 1] || "";
 
+if (args.includes("--dump-json") && args.includes("--skip-download")) {
+  const id = new URL(url).searchParams.get("v");
+  if (mode === "fail" || id === "deletedVid0") {
+    process.stderr.write("ERROR: [youtube] " + id + ": Video unavailable\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify({
+    id, title: `Looked up ${id}`, description: "From YouTube.", channel: "Bench Lab", channel_id: "UCbenchLabTest0000000001",
+    upload_date: "20240105", duration: 77, webpage_url: url, formats: [{ huge: true }],
+  }));
+  process.exit(0);
+}
 if (args.includes("--flat-playlist")) {
   if (mode === "fail") {
     process.stderr.write("ERROR: [youtube] This channel does not exist.\n");

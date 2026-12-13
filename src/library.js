@@ -22,8 +22,9 @@ function pick(info) {
   return out;
 }
 
-function move(from, to) {
+function move(from, to, copy = false) {
   if (fs.existsSync(to)) throw new Error(`Refusing to overwrite ${to}`);
+  if (copy) return fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
   try {
     fs.renameSync(from, to);
   } catch (err) {
@@ -67,15 +68,30 @@ function createLibrary({ db, config }) {
    */
   function addDownloaded({ dir, storage, addedBy }) {
     const info = readInfo(dir);
-    if (q.has.get(info.id)) return { video: q.get.get(info.id), existed: true };
-
     const videoFile = fs.readdirSync(dir).find((f) => /^video\.(mp4|mkv|webm|m4v|mov)$/.test(f));
-    if (!videoFile) throw new Error("The downloader didn't produce a video file.");
-    const ext = path.extname(videoFile).slice(1);
-    const thumbSrc = path.join(dir, "thumb.jpg");
+    if (!q.has.get(info.id) && !videoFile) throw new Error("The downloader didn't produce a video file.");
+    const thumb = path.join(dir, "thumb.jpg");
+    return addFiles({
+      info, video: videoFile && path.join(dir, videoFile), thumb: fs.existsSync(thumb) ? thumb : null,
+      comments: Array.isArray(info.comments) ? info.comments : null, storage, addedBy,
+    });
+  }
+
+  /**
+   * Files a video from anywhere: `info` uses yt-dlp's field names and needs at
+   * least id, title and channel_id. Files are moved, or copied with `copy`.
+   * If anything fails part-way, moved files go back and no row is written.
+   */
+  function addFiles({ info, video, thumb = null, comments = null, storage = "keep", addedBy = null, copy = false }) {
+    if (!L.VIDEO_ID.test(info.id || "")) throw new Error("The video has no valid YouTube ID.");
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(info.channel_id || "")) throw new Error("The video has no channel.");
+    if (q.has.get(info.id)) return { video: q.get.get(info.id), existed: true };
+    const ext = path.extname(video).slice(1).toLowerCase();
+    if (!/^(mp4|mkv|webm|m4v|mov)$/.test(ext)) throw new Error("That isn't a video file Better-YT can play.");
     const uploadDate = /^\d{8}$/.test(info.upload_date || "") ? info.upload_date : new Date().toISOString().slice(0, 10).replace(/-/g, "");
     const now = Date.now();
     const moved = [];
+    const written = [];
 
     try {
       return transaction(db, () => {
@@ -96,34 +112,35 @@ function createLibrary({ db, config }) {
         const folder = path.posix.join(channel.folder, path.posix.basename(p.dir));
         const at = (file) => path.posix.join(folder, path.posix.basename(file));
         fs.mkdirSync(abs(folder), { recursive: true });
+        const put = (rel, text) => { fs.writeFileSync(abs(rel), text, { flag: "wx" }); written.push(abs(rel)); };
 
-        move(path.join(dir, videoFile), abs(at(p.video)));
-        moved.push([abs(at(p.video)), path.join(dir, videoFile)]);
-        let thumb = null;
-        if (fs.existsSync(thumbSrc)) {
-          move(thumbSrc, abs(at(p.thumb)));
-          moved.push([abs(at(p.thumb)), thumbSrc]);
-          thumb = at(p.thumb);
+        move(video, abs(at(p.video)), copy);
+        (copy ? written : moved).push(copy ? abs(at(p.video)) : [abs(at(p.video)), video]);
+        let thumbRel = null;
+        if (thumb && fs.existsSync(thumb)) {
+          move(thumb, abs(at(p.thumb)), copy);
+          (copy ? written : moved).push(copy ? abs(at(p.thumb)) : [abs(at(p.thumb)), thumb]);
+          thumbRel = at(p.thumb);
         }
-        const kept = pick(info);
-        fs.writeFileSync(abs(at(p.info)), JSON.stringify(kept, null, 2));
-        if (Array.isArray(info.comments) && info.comments.length) {
-          fs.writeFileSync(abs(at(p.comments)), JSON.stringify(info.comments));
-        }
-        fs.writeFileSync(abs(at(p.nfo)), episodeNfo({
+        put(at(p.info), JSON.stringify(pick(info), null, 2));
+        if (Array.isArray(comments) && comments.length) put(at(p.comments), JSON.stringify(comments));
+        put(at(p.nfo), episodeNfo({
           title: info.title, showTitle: channel.name, plot: info.description, season, episode,
-          uploadDate, durationSeconds: info.duration, id: info.id, url: info.webpage_url,
+          uploadDate, durationSeconds: info.duration, id: info.id, url: info.webpage_url || `https://www.youtube.com/watch?v=${info.id}`,
         }));
 
         const size = fs.statSync(abs(at(p.video))).size;
         q.addVideo.run(info.id, channel.id, String(info.title || info.id), info.description || null, uploadDate,
-          Number.isFinite(info.duration) ? Math.round(info.duration) : null, season, episode, at(p.video), thumb, size,
+          Number.isFinite(info.duration) ? Math.round(info.duration) : null, season, episode, at(p.video), thumbRel, size,
           info.width || null, info.height || null, storage, addedBy || null, now);
         return { video: q.get.get(info.id), existed: false };
       });
     } catch (err) {
       for (const [to, from] of moved.reverse()) {
-        try { fs.renameSync(to, from); } catch { /* leave it; logged below */ }
+        try { fs.renameSync(to, from); } catch { /* leave it */ }
+      }
+      for (const f of written) {
+        try { fs.unlinkSync(f); } catch { /* already gone */ }
       }
       throw err;
     }
@@ -152,6 +169,7 @@ function createLibrary({ db, config }) {
       return rel ? abs(rel) : null;
     },
     addDownloaded,
+    addFiles,
   };
 }
 

@@ -153,4 +153,10 @@ async function search(config, query, { limit = 20 } = {}) {
   return entriesOf(JSON.parse(out));
 }
 
-module.exports = { setProxy, commonArgs, NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };
+/** Everything YouTube says about one video, without downloading it. */
+async function videoInfo(config, id) {
+  const out = await run(config, [...commonArgs(config), "--skip-download", "--dump-json", "--no-playlist", "--", `https://www.youtube.com/watch?v=${id}`], { timeoutMs: 120000 });
+  return JSON.parse(out);
+}
+
+module.exports = { videoInfo, setProxy, commonArgs, NEEDS_FALLBACK, binary, formatArgs, downloadArgs, run, progressOf, listEntries, search, FORMAT_SORT };

@@ -229,7 +229,17 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     return { list: summary({ ...list, count: entries.length, first: entries[0]?.id }), queued };
   });
 
-  return { savedState, special };
+  /** A person's playlist with this name, made if needed (used by imports). */
+  function playlistNamed(accountId, name) {
+    const found = db.prepare("SELECT * FROM lists WHERE account_id = ? AND kind = 'playlist' AND name = ? ORDER BY id LIMIT 1").get(accountId, name);
+    if (found) return found;
+    const now = Date.now();
+    const id = Number(q.addList.run(accountId, "playlist", name, null, now, now).lastInsertRowid);
+    return q.list.get(id, accountId);
+  }
+  const addTo = (list, id, info = {}) => addItems(list, [{ id, title: info.title, channel: info.channel, channelId: info.channel_id || info.channelId, duration: info.duration }]);
+
+  return { savedState, special, playlistNamed, addTo };
 }
 
 module.exports = { registerLists };

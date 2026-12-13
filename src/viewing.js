@@ -207,7 +207,43 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
     const saved = db.prepare(`SELECT v.id, v.title, v.duration, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel
       FROM videos v JOIN channels c ON c.id = v.channel_id WHERE v.channel_id = ? ORDER BY v.upload_date DESC, v.episode DESC`).all(req.params.id).map(card);
     const listed = page.listed.filter((v) => !v.inLibrary).map((v) => ({ ...v, channel: page.channel.name, channelId: page.channel.id, thumb: thumbOf(v.id, false) }));
-    return { channel: page.channel, saved, listed };
+    return { channel: page.channel, saved, listed, total: page.total, indexed: page.indexed, more: page.more };
+  });
+
+  const channelParam = (req) => {
+    if (!/^UC[A-Za-z0-9_-]{22}$/.test(req.params.id)) throw new H.HttpError(404, "Not found.");
+    return req.params.id;
+  };
+  const onYouTube = (id, name) => (v) => ({ ...v, channel: name, channelId: id, thumb: thumbOf(v.id, v.inLibrary) });
+
+  /** More of a channel's uploads; the first time past the recent ones, the whole channel is indexed. */
+  router.get("/api/channels/:id/videos", async (req) => {
+    const a = signedIn(req);
+    const id = channelParam(req);
+    const url = new URL(req.url, "http://local");
+    const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+    try {
+      const r = await channels.videos(id, offset);
+      const name = channels.summary(id, a.id)?.name || "";
+      return { ...r, videos: r.videos.map(onYouTube(id, name)) };
+    } catch (err) {
+      throw new H.HttpError(502, `Couldn’t list this channel’s videos: ${err.message}`);
+    }
+  });
+
+  /** Searches every upload of a channel (indexing it first if needed). */
+  router.get("/api/channels/:id/search", async (req) => {
+    const a = signedIn(req);
+    const id = channelParam(req);
+    const text = String(new URL(req.url, "http://local").searchParams.get("q") || "").trim();
+    if (!text) return { videos: [], indexed: false, total: 0 };
+    try {
+      const r = await channels.search(id, text);
+      const name = channels.summary(id, a.id)?.name || "";
+      return { ...r, videos: r.videos.map(onYouTube(id, name)) };
+    } catch (err) {
+      throw new H.HttpError(502, `Couldn’t search this channel: ${err.message}`);
+    }
   });
 
   router.post("/api/channels/:id/refresh", async (req) => {

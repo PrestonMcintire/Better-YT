@@ -284,6 +284,14 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    id: 13,
+    name: "whole-channel index",
+    sql: `
+      ALTER TABLE channels ADD COLUMN indexed_at INTEGER;
+      CREATE INDEX channel_videos_order ON channel_videos (channel_id, first_seen DESC, list_order);
+    `,
+  },
 ];
 
 function open(file) {

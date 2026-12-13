@@ -41,7 +41,8 @@ if (args.includes("--flat-playlist")) {
     process.exit(0);
   }
   if (/\/channel\/|\/@/.test(url)) {
-    const ids = (process.env.FAKE_CHANNEL_IDS || "aaaaaaaaaa1,aaaaaaaaaa2").split(",");
+    const end = args.includes("--playlist-end") ? Number(args[args.indexOf("--playlist-end") + 1]) : Infinity;
+    const ids = (process.env.FAKE_CHANNEL_IDS || "aaaaaaaaaa1,aaaaaaaaaa2").split(",").slice(0, end);
     process.stdout.write(JSON.stringify({
       id: "UCbenchLabTest0000000001", channel_id: "UCbenchLabTest0000000001", channel: "Bench Lab", title: "Bench Lab - Videos",
       uploader_id: "@BenchLab", description: "Electronics.",

@@ -255,7 +255,62 @@ export async function channelView(id) {
   const grid = h("div", { class: "grid" });
   const tabsWrap = h("div");
   const search = h("input", { class: "input slim", type: "search", "aria-label": "Search this channel", placeholder: "Search this channel" });
-  search.addEventListener("input", () => { query = search.value.trim().toLowerCase(); draw(); });
+
+  // ---- more videos, and searching the whole channel (indexed on the server the first time) ----
+  let listed = data.listed;
+  let offset = Math.min(60, data.total);
+  let more = data.more;
+  let indexed = data.indexed;
+  let total = data.total;
+  let results = null; // whole-channel matches for the current search
+  let searching = false;
+  const status = h("p", { class: "muted channel-status" });
+  const moreBtn = h("button", { class: "btn", type: "button" }, "Show more videos");
+  const moreErr = h("p", { class: "error", role: "alert" });
+  const countLine = h("span");
+  const drawCount = () => { countLine.textContent = indexed ? ` · ${total.toLocaleString()} on YouTube` : ""; };
+  const addListed = (videos) => {
+    const have = new Set([...data.saved, ...listed].map((v) => v.id));
+    listed = [...listed, ...videos.filter((v) => !have.has(v.id))];
+  };
+  moreBtn.addEventListener("click", () => busy(moreBtn, moreErr, async () => {
+    if (!indexed) moreBtn.textContent = "Listing the whole channel…";
+    try {
+      const r = await api("GET", `/api/channels/${ch.id}/videos?offset=${offset}`);
+      offset += r.videos.length;
+      addListed(r.videos);
+      ({ more, indexed, total } = r);
+      drawCount();
+      draw();
+    } finally { moreBtn.textContent = "Show more videos"; }
+  }));
+
+  let searchTimer = 0;
+  let searchSeq = 0;
+  search.addEventListener("input", () => {
+    query = search.value.trim().toLowerCase();
+    results = null;
+    clearTimeout(searchTimer);
+    draw();
+    if (!query || tab === "Clips" || tab === "Downloaded") return;
+    searchTimer = setTimeout(async () => {
+      const seq = ++searchSeq;
+      searching = true;
+      draw();
+      try {
+        const r = await api("GET", `/api/channels/${ch.id}/search?q=${encodeURIComponent(query)}`);
+        if (seq !== searchSeq) return;
+        results = r.videos;
+        indexed = r.indexed;
+        total = r.total;
+        drawCount();
+      } catch (err) {
+        if (seq === searchSeq) toast(err.message);
+      } finally {
+        if (seq === searchSeq) { searching = false; draw(); }
+      }
+    }, 350);
+  });
   const about = h("p", { class: "desc" }, ch.description || "No description.");
   const settings = h("div", { class: "card", hidden: true });
   const mode = h("select", { class: "btn", "aria-label": "What to download from this channel" },
@@ -286,21 +341,32 @@ export async function channelView(id) {
       grid.replaceChildren(...(shownClips.length ? shownClips.map(clipCard) : [h("p", { class: "muted" }, `No clips match “${search.value}”.`)]));
       return;
     }
-    const list = tab === "Downloaded" ? data.saved : [...data.saved, ...data.listed];
-    const shown = list.filter((v) => !query || v.title.toLowerCase().includes(query));
-    grid.replaceChildren(...(shown.length ? shown.map((v) => videoCard(v)) : [h("p", { class: "muted" }, query ? `No videos match “${search.value}”.` : tab === "Downloaded" ? "Nothing downloaded from this channel yet." : "No videos listed yet.")]));
+    const list = tab === "Downloaded" ? data.saved : [...data.saved, ...listed];
+    let shown = list.filter((v) => !query || v.title.toLowerCase().includes(query));
+    // Whole-channel matches join what's already on the page.
+    if (query && results && tab === "All") {
+      const have = new Set(shown.map((v) => v.id));
+      shown = [...shown, ...results.filter((v) => !have.has(v.id))];
+    }
+    status.textContent = query && tab === "All"
+      ? (searching ? (indexed ? `Searching all ${total.toLocaleString()} videos…` : "Listing the whole channel so all of it can be searched. Big channels take a minute…")
+        : results ? `${shown.length} match${shown.length === 1 ? "" : "es"} in all ${total.toLocaleString()} videos of this channel` : "")
+      : "";
+    moreBtn.hidden = tab !== "All" || Boolean(query) || !more;
+    grid.replaceChildren(...(shown.length ? shown.map((v) => videoCard(v)) : [h("p", { class: "muted" }, query ? (searching ? "" : `No videos match “${search.value}”.`) : tab === "Downloaded" ? "Nothing downloaded from this channel yet." : "No videos listed yet.")]));
   }
+  drawCount();
   draw();
   const banner = h("div", { class: "banner" });
   if (ch.banner) banner.style.backgroundImage = `url("${ch.banner}")`;
   return h("div", { class: "channel" }, banner,
     h("div", { class: "channel-head" },
       h("span", { class: "avatar-lg" }, ch.avatar ? h("img", { src: ch.avatar, alt: "" }) : ch.name[0].toUpperCase()),
-      h("div", { class: "channel-name" }, h("h1", null, ch.name), h("span", { class: "mono" }, [ch.handle, `${data.saved.length} downloaded`].filter(Boolean).join(" · "))),
+      h("div", { class: "channel-name" }, h("h1", null, ch.name), h("span", { class: "mono" }, [ch.handle, `${data.saved.length} downloaded`].filter(Boolean).join(" · "), countLine)),
       subscribeButton(ch, () => { mode.value = "new"; drawSettings(); }), cog, refreshBtn, refreshNote),
     settings,
     h("div", { class: "toolbar" }, tabsWrap, h("span", { class: "spacer" }), search),
-    grid, about);
+    status, grid, h("div", { class: "more-row" }, moreBtn, moreErr), about);
 }
 
 export async function addView() {

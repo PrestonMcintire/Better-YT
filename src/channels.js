@@ -15,6 +15,9 @@ const { transaction } = require("./db");
 const CHECK_EVERY_MS = 60 * 60 * 1000;
 const LIST_FRESH_MS = 24 * 60 * 60 * 1000;
 const RECENT = 30;
+const PAGE = 60;
+const INDEX_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+const INDEX_LIMIT = 20000;
 const IMAGE_HOSTS = /(^|\.)(ggpht\.com|googleusercontent\.com|ytimg\.com)$/i;
 const MODES = ["new", "all", "none"];
 
@@ -28,7 +31,11 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
     known: db.prepare("SELECT 1 FROM channel_videos WHERE channel_id = ? AND video_id = ?"),
     addEntry: db.prepare("INSERT INTO channel_videos (channel_id, video_id, title, duration, list_order, first_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET title = excluded.title, duration = COALESCE(excluded.duration, duration), list_order = excluded.list_order"),
     markNew: db.prepare("UPDATE channel_videos SET is_new = 1 WHERE channel_id = ? AND video_id = ?"),
-    entries: db.prepare("SELECT * FROM channel_videos WHERE channel_id = ? ORDER BY first_seen DESC, list_order ASC LIMIT ?"),
+    entries: db.prepare("SELECT * FROM channel_videos WHERE channel_id = ? ORDER BY first_seen DESC, list_order ASC LIMIT ? OFFSET ?"),
+    count: db.prepare("SELECT COUNT(*) AS n FROM channel_videos WHERE channel_id = ?"),
+    search: db.prepare("SELECT * FROM channel_videos WHERE channel_id = ? AND title LIKE ? ESCAPE '\\' ORDER BY first_seen DESC, list_order ASC LIMIT 500"),
+    indexed: db.prepare("UPDATE channels SET indexed_at = ? WHERE id = ?"),
+    oldest: db.prepare("SELECT MIN(first_seen) AS t FROM channel_videos WHERE channel_id = ?"),
     sub: db.prepare("SELECT * FROM subscriptions WHERE account_id = ? AND channel_id = ?"),
     subscribe: db.prepare("INSERT INTO subscriptions (account_id, channel_id, mode, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET mode = excluded.mode"),
     unsubscribe: db.prepare("DELETE FROM subscriptions WHERE account_id = ? AND channel_id = ?"),
@@ -107,6 +114,42 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
   }
 
   const linkFor = (id) => ({ url: `https://www.youtube.com/channel/${id}/videos` });
+
+  /**
+   * Lists every upload of a channel (titles only, nothing is downloaded) so
+   * the whole channel can be browsed and searched. One at a time per channel;
+   * kept for a week. Older videos sort below the ones already listed.
+   */
+  const indexing = new Map();
+  function index(channelId, { force = false } = {}) {
+    const c = q.get.get(channelId);
+    if (c && c.indexed_at && !force && Date.now() - c.indexed_at < INDEX_FRESH_MS) return Promise.resolve(false);
+    if (!indexing.has(channelId)) {
+      indexing.set(channelId, (async () => {
+        const list = await ytdlp.listEntries(config, linkFor(channelId).url, { limit: INDEX_LIMIT });
+        if (!list.channel) throw new Error("Couldn’t find that channel on YouTube.");
+        const channel = ensureChannel(list.channel);
+        const base = Math.min(q.oldest.get(channel.id).t ?? Date.now(), Date.now()) - 1;
+        transaction(db, () => {
+          // New rows get a time just below the oldest known one, in channel order: they're older uploads.
+          list.entries.forEach((e, i) => {
+            if (q.known.get(channel.id, e.id)) q.addEntry.run(channel.id, e.id, e.title, e.duration, i, 0);
+            else q.addEntry.run(channel.id, e.id, e.title, e.duration, i, base - i);
+          });
+          q.indexed.run(Date.now(), channel.id);
+          if (!channel.listed_at) q.listed.run(Date.now(), channel.id);
+        });
+        log(`[channels] indexed ${list.entries.length} videos of ${channel.name}`);
+        return true;
+      })().finally(() => indexing.delete(channelId)));
+    }
+    return indexing.get(channelId);
+  }
+  const isIndexed = (channelId) => {
+    const c = q.get.get(channelId);
+    return Boolean(c?.indexed_at && Date.now() - c.indexed_at < INDEX_FRESH_MS);
+  };
+  const row = (r) => ({ id: r.video_id, title: r.title, duration: r.duration, inLibrary: library.has(r.video_id) });
 
   /** Checks every followed channel once, queuing new uploads where wanted. */
   async function checkAll() {
@@ -187,9 +230,29 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
       } else if (!c.listed_at || Date.now() - c.listed_at > LIST_FRESH_MS) {
         try { c = (await refresh(linkFor(channelId))).channel; } catch (err) { log(`[channels] ${channelId}: ${err.message}`); }
       }
-      const listed = q.entries.all(channelId, 500).map((r) => ({ id: r.video_id, title: r.title, duration: r.duration, inLibrary: library.has(r.video_id) }));
-      return { channel: publicChannel(c, accountId), listed };
+      const listed = q.entries.all(channelId, PAGE, 0).map(row);
+      const total = q.count.get(channelId).n;
+      return { channel: publicChannel(c, accountId), listed, total, indexed: isIndexed(channelId), more: total > PAGE || !isIndexed(channelId) };
     },
+
+    /** The next page of a channel's uploads; indexes the whole channel when the listed ones run out. */
+    async videos(channelId, offset, limit = PAGE) {
+      let rows = q.entries.all(channelId, limit, offset);
+      if (rows.length < limit && !isIndexed(channelId)) {
+        await index(channelId);
+        rows = q.entries.all(channelId, limit, offset);
+      }
+      const total = q.count.get(channelId).n;
+      return { videos: rows.map(row), total, indexed: isIndexed(channelId), more: offset + rows.length < total || !isIndexed(channelId) };
+    },
+
+    /** Searches every upload of the channel, indexing it first if needed. */
+    async search(channelId, text) {
+      await index(channelId);
+      const like = `%${String(text).trim().slice(0, 100).replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+      return { videos: q.search.all(channelId, like).map(row), total: q.count.get(channelId).n, indexed: isIndexed(channelId) };
+    },
+    index,
 
     summary(channelId, accountId) {
       const c = q.get.get(channelId);

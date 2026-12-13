@@ -74,6 +74,10 @@ crontab -e
 
 With the cron job, pressing Install in the app is picked up within ten minutes; "Update overnight" installs new releases between 2 and 5 am. While the repository is private, set `BETTER_YT_UPDATE_TOKEN` (a GitHub token that can read it) for the check to work.
 
+## Channel pages
+
+A channel page starts with its 30 most recent uploads. **Show more videos** pages through the rest, 60 at a time: the first time, Better-YT lists the whole channel from YouTube (titles only, nothing is downloaded; about 10 seconds for a few hundred videos) and keeps that list for a week. Searching a channel's page covers every upload the same way, listing the whole channel first if needed. Old uploads found this way never count as new in Subscriptions or the bell.
+
 ## Recommendations
 
 Home suggests videos for each person, worked out on the server with no AI and no YouTube account. Candidates are unwatched videos on the server, recent uploads of channels the server knows, recent uploads of the channels you watch most, and a few YouTube searches built from the words in what you watch and like (refreshed in the background every 4 hours). Each gets one score from channels you finish videos from (fading over a month), subscriptions, likes, matching title words and newness, minus videos shown several times but never opened, "Not interested" and channels you give up on early. At most two per channel and four per topic, one slot for a channel you don't know, and a slightly shuffled tail keep it varied.

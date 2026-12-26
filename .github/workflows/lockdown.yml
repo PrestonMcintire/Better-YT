@@ -1,0 +1,28 @@
+name: Lockdown
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  lockdown:
+    # Skip anything opened by the owner, so issues can be used as a to-do list
+    if: github.actor != 'PrestonMcintire'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dessant/repo-lockdown@v5
+        with:
+          issue-comment: >
+            Thanks for your interest, but I'm not accepting issues on this
+            repository. If you run into a problem, you can contact me through
+            my GitHub profile: https://github.com/PrestonMcintire
+          pr-comment: >
+            Thanks, but I'm not accepting contributions to this repository.
+            If you run into a problem, you can contact me through my GitHub
+            profile: https://github.com/PrestonMcintire

@@ -5,9 +5,11 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const L = require("./lib/layout");
+const H = require("./http");
 const { tvshowNfo, episodeNfo } = require("./lib/nfo");
-const { transaction } = require("./db");
+const { transaction, settings: createSettings } = require("./db");
 
 /** The fields of yt-dlp's info.json worth keeping beside the video. */
 const KEEP_FIELDS = [
@@ -53,6 +55,56 @@ function createLibrary({ db, config }) {
     get: db.prepare(`SELECT v.*, c.name AS channel FROM videos v JOIN channels c ON c.id = v.channel_id WHERE v.id = ?`),
   };
 
+  // A disconnected network share can leave an empty folder behind. The marker
+  // tells the real media folder apart from that empty mount point.
+  const settings = createSettings(db);
+  const marker = path.join(media, ".better-yt-media");
+  const UNAVAILABLE = "The media folder is unavailable. Check that its drive is connected; downloads and cleanup will resume when it’s back.";
+
+  function storageProblem() {
+    try {
+      const expected = settings.get("mediaStorageId");
+      let current = null;
+      try { current = fs.readFileSync(marker, "utf8").trim(); } catch { /* no marker */ }
+      if (expected && current === expected) return null;
+      // No marker yet (first start, or a library moved without hidden files), or a
+      // different one: accept the folder only if the library's own files are in it.
+      const known = db.prepare("SELECT file FROM videos UNION ALL SELECT file FROM clips WHERE file IS NOT NULL");
+      let any = false;
+      let found = false;
+      for (const r of known.iterate()) {
+        any = true;
+        if (fs.existsSync(abs(r.file))) { found = true; break; }
+      }
+      if (any && !found) {
+        for (const c of db.prepare("SELECT folder FROM channels").iterate()) {
+          if (fs.existsSync(abs(path.posix.join(c.folder, "tvshow.nfo")))) { found = true; break; }
+        }
+        if (!found) return UNAVAILABLE;
+      }
+      if (!any) fs.mkdirSync(media, { recursive: true });
+      const id = expected || current || crypto.randomBytes(16).toString("hex");
+      if (id !== current) {
+        const tmp = `${marker}.${process.pid}.tmp`;
+        try {
+          fs.writeFileSync(tmp, `${id}\n`, { mode: 0o644 });
+          fs.renameSync(tmp, marker);
+        } finally {
+          fs.rmSync(tmp, { force: true });
+        }
+      }
+      settings.set("mediaStorageId", id);
+      return null;
+    } catch {
+      return UNAVAILABLE;
+    }
+  }
+
+  function assertStorage() {
+    const problem = storageProblem();
+    if (problem) throw new H.HttpError(503, problem);
+  }
+
   function readInfo(dir) {
     const file = path.join(dir, "info.info.json");
     if (!fs.existsSync(file)) throw new Error("The downloader didn't produce video details.");
@@ -88,6 +140,7 @@ function createLibrary({ db, config }) {
     if (q.has.get(info.id)) return { video: q.get.get(info.id), existed: true };
     const ext = path.extname(video).slice(1).toLowerCase();
     if (!/^(mp4|mkv|webm|m4v|mov)$/.test(ext)) throw new Error("That isn't a video file Better-YT can play.");
+    assertStorage();
     const uploadDate = /^\d{8}$/.test(info.upload_date || "") ? info.upload_date : new Date().toISOString().slice(0, 10).replace(/-/g, "");
     const now = Date.now();
     const moved = [];
@@ -133,6 +186,13 @@ function createLibrary({ db, config }) {
         q.addVideo.run(info.id, channel.id, String(info.title || info.id), info.description || null, uploadDate,
           Number.isFinite(info.duration) ? Math.round(info.duration) : null, season, episode, at(p.video), thumbRel, size,
           info.width || null, info.height || null, storage, addedBy || null, now);
+        const pendingPins = settings.get("pendingPinnedVideos", []);
+        if (pendingPins.includes(info.id)) {
+          db.prepare("UPDATE videos SET storage = 'keep', pinned = 1 WHERE id = ?").run(info.id);
+          const rest = pendingPins.filter((id) => id !== info.id);
+          if (rest.length) settings.set("pendingPinnedVideos", rest);
+          else settings.remove("pendingPinnedVideos");
+        }
         return { video: q.get.get(info.id), existed: false };
       });
     } catch (err) {
@@ -150,15 +210,23 @@ function createLibrary({ db, config }) {
   function remove(id) {
     const r = q.get.get(id);
     if (!r) return false;
+    assertStorage();
+    if (db.prepare("SELECT 1 FROM clips WHERE video_id = ? AND status IN ('waiting', 'making') LIMIT 1").get(id)) {
+      throw new H.HttpError(409, "A clip is waiting or being made from this video. Delete the video after the clip is finished.");
+    }
     const file = abs(r.file);
     const dir = path.dirname(file);
     const stem = path.basename(file).replace(/\.[a-z0-9]{2,5}$/i, "");
     let names = [];
-    try { names = fs.readdirSync(dir); } catch { /* folder already gone */ }
+    try { names = fs.readdirSync(dir); } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      assertStorage();
+    }
     for (const n of names) {
       if (n === path.basename(file) || n.startsWith(`${stem}.`) || n === `${stem}-thumb.jpg`) fs.rmSync(path.join(dir, n), { force: true });
     }
     if (r.thumb) fs.rmSync(abs(r.thumb), { force: true });
+    assertStorage();
     db.prepare("DELETE FROM videos WHERE id = ?").run(id);
     try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch { /* not empty */ }
     return true;
@@ -172,8 +240,13 @@ function createLibrary({ db, config }) {
     };
   }
 
+  // Remember the media folder now, before a drive can be disconnected.
+  storageProblem();
+
   return {
     abs,
+    storageProblem,
+    assertStorage,
     has: (id) => Boolean(q.has.get(id)),
     list: ({ limit = 60, offset = 0 } = {}) => q.list.all(Math.min(limit, 200), Math.max(offset, 0)).map(publicVideo),
     get(id) {

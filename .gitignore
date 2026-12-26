@@ -6,3 +6,4 @@ media/
 .DS_Store
 *.log
 .claude/
+docker-compose.override.yml

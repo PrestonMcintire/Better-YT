@@ -128,3 +128,110 @@ test("cache cleanup marks the least used cleanable videos, waits a day, then del
   assert.equal((await s.call("GET", "/api/cleanup")).body.pending.length, 0);
   assert.equal((await s.call("POST", "/api/cleanup/BenchLab004/delete", {})).status, 404, "only pending videos can be deleted here");
 });
+
+test("a channel's keep rule deletes its older videos after a day, sparing saved and kept ones", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const ids = ["BenchLab001", "BenchLab002", "BenchLab003", "BenchLab004", "BenchLab005"];
+  await s.call("POST", "/api/downloads", { items: ids.map((id) => ({ id })) });
+  await s.until((x) => x.history.length === 5 && !x.current && !x.waiting.length);
+  const db = s.database;
+  const now = Date.now();
+  // Upload dates: 001 oldest … 005 newest. All are "kept" videos.
+  ids.forEach((id, i) => db.prepare("UPDATE videos SET upload_date = ?, added_at = ? WHERE id = ?").run(`2026010${i + 1}`, now - (10 - i) * 86400000, id));
+  const channel = db.prepare("SELECT channel_id AS c FROM videos WHERE id = 'BenchLab001'").get().c;
+  await s.call("POST", "/api/lists/later/items", { id: "BenchLab001" });
+
+  // Newest 3: 005, 004, 003 stay; 002 goes; 001 is in Watch later.
+  let r = await s.call("PUT", `/api/channels/${channel}/keep`, { rule: "newest:3" });
+  assert.equal(r.body.pending, 1);
+  let st = (await s.call("GET", "/api/cleanup")).body;
+  assert.deepEqual(st.pending.map((p) => [p.id, p.reason, p.rule]), [["BenchLab002", "channel", "newest:3"]]);
+  assert.equal((await s.call("GET", `/api/channels/${channel}`)).body.channel.keepRule, "newest:3");
+
+  // Keep pins it for good.
+  await s.call("POST", "/api/cleanup/BenchLab002/keep", {});
+  assert.equal(s.app.cleanup.run(now + 1000).marked, 0, "a kept video isn't marked again");
+
+  // Only the newest: 004 and 003 are marked, and deleted a day later.
+  r = await s.call("PUT", `/api/channels/${channel}/keep`, { rule: "newest:1" });
+  assert.equal(r.body.pending, 2);
+  assert.equal(s.app.cleanup.run(now + GRACE_MS + 60000).deleted, 2);
+  assert.deepEqual(db.prepare("SELECT id FROM videos ORDER BY id").all().map((v) => v.id), ["BenchLab001", "BenchLab002", "BenchLab005"]);
+
+  // Days: 005 was downloaded 5 days ago; the others are saved or kept.
+  r = await s.call("PUT", `/api/channels/${channel}/keep`, { rule: "days:7" });
+  assert.equal(r.body.pending, 0);
+  db.prepare("UPDATE videos SET added_at = ? WHERE id = 'BenchLab005'").run(Date.now() - 8 * 86400000);
+  r = await s.call("PUT", `/api/channels/${channel}/keep`, { rule: "days:7" });
+  assert.equal(r.body.pending, 1);
+  // Back to everything clears the list.
+  r = await s.call("PUT", `/api/channels/${channel}/keep`, { rule: null });
+  assert.equal(r.body.pending, 0);
+  assert.equal((await s.call("GET", "/api/cleanup")).body.pending.length, 0);
+  assert.equal((await s.call("PUT", `/api/channels/${channel}/keep`, { rule: "newest:3000" })).status, 400);
+
+  // Only admins.
+  await s.call("POST", "/api/users", { name: "Sam", email: "sam@example.test", password: "sams-test-pass", role: "member" });
+  const sam = s.client();
+  await sam("POST", "/api/auth/sign-in", { email: "sam@example.test", password: "sams-test-pass" });
+  assert.equal((await sam("PUT", `/api/channels/${channel}/keep`, { rule: "newest:1" })).status, 403);
+  assert.equal((await sam("DELETE", "/api/videos/BenchLab004")).status, 403);
+});
+
+test("an admin can delete a video from the server", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab001" }] });
+  await s.until((x) => x.history.length === 1 && !x.current && !x.waiting.length);
+  const db = s.database;
+  const file = path.join(s.config.mediaDir, db.prepare("SELECT file FROM videos WHERE id = 'BenchLab001'").get().file);
+  assert.ok(fs.existsSync(file));
+  await s.call("POST", "/api/lists/later/items", { id: "BenchLab001" });
+  // Saved by someone: the admin has to confirm.
+  const refused = await s.call("DELETE", "/api/videos/BenchLab001");
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /Watch later/);
+  assert.ok(fs.existsSync(file));
+  assert.equal((await s.call("DELETE", "/api/videos/BenchLab001?saved=delete")).body.ok, true);
+  assert.ok(!fs.existsSync(file));
+  assert.equal((await s.call("GET", "/api/watch/BenchLab001")).body.video.inLibrary, false);
+  assert.deepEqual((await s.call("GET", "/api/lists/later")).body.items.map((v) => v.id), ["BenchLab001"], "it stays in Watch later");
+  assert.equal((await s.call("DELETE", "/api/videos/BenchLab001?saved=delete")).status, 404);
+  // Not saved by anyone: deleted straight away.
+  await s.call("POST", "/api/downloads", { items: [{ id: "BenchLab002" }] });
+  await s.until((x) => x.history.length === 2 && !x.current && !x.waiting.length);
+  assert.equal((await s.call("DELETE", "/api/videos/BenchLab002")).body.ok, true);
+});
+
+test("liked and saved videos are never deleted by cleanup, even once marked", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  const ids = ["BenchLab001", "BenchLab002", "BenchLab003", "BenchLab004", "BenchLab005"];
+  await s.call("POST", "/api/downloads", { items: ids.map((id) => ({ id })), storage: "cache" });
+  await s.until((x) => x.history.length === 5 && !x.current && !x.waiting.length);
+  const db = s.database;
+  const now = Date.now();
+  ids.forEach((id, i) => db.prepare("UPDATE videos SET upload_date = ?, added_at = ? WHERE id = ?").run(`2026010${i + 1}`, now - (10 - i) * 86400000, id));
+  const channel = db.prepare("SELECT channel_id AS c FROM videos WHERE id = 'BenchLab001'").get().c;
+  // 001 liked, 002 in a playlist, 003 in Watch later; 004 and 005 aren't saved.
+  await s.call("POST", "/api/lists/liked/items", { id: "BenchLab001" });
+  await s.call("POST", "/api/lists", { name: "Mine", items: [{ id: "BenchLab002" }] });
+  await s.call("POST", "/api/lists/later/items", { id: "BenchLab003" });
+  const pending = async () => (await s.call("GET", "/api/cleanup")).body.pending.map((p) => p.id).sort();
+
+  // Cache limit at almost nothing, and a channel rule keeping only the newest: only 004 and 005 can go.
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('cacheLimitGb', ?)").run(JSON.stringify(1e-12));
+  await s.call("PUT", `/api/channels/${channel}/keep`, { rule: "newest:1" });
+  assert.deepEqual(await pending(), ["BenchLab004", "BenchLab005"]);
+
+  // Liking a marked video takes it off at once; Delete now can't remove it; nor can the run when it's due.
+  await s.call("POST", "/api/lists/liked/items", { id: "BenchLab004" });
+  assert.deepEqual(await pending(), ["BenchLab005"]);
+  db.prepare("UPDATE videos SET pending_delete_at = ?, pending_reason = 'cache' WHERE id = 'BenchLab004'").run(now);
+  assert.equal((await s.call("POST", "/api/cleanup/BenchLab004/delete", {})).status, 404);
+  db.prepare("UPDATE videos SET pending_delete_at = ? WHERE id = 'BenchLab004'").run(now);
+  s.app.cleanup.run(now + 10 * GRACE_MS);
+  s.app.cleanup.run(now + 20 * GRACE_MS);
+  assert.deepEqual(db.prepare("SELECT id FROM videos ORDER BY id").all().map((v) => v.id), ids.slice(0, 4), "only the unsaved 005 was deleted");
+});

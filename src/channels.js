@@ -75,6 +75,7 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > 8 * 1024 * 1024) continue;
         const rel = path.posix.join(channel.folder, name);
+        library.assertStorage();
         fs.mkdirSync(abs(channel.folder), { recursive: true });
         fs.writeFileSync(abs(rel), buf);
         saved[kind] = rel;
@@ -106,6 +107,7 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
       q.listed.run(now, channel.id);
     });
     const nfo = abs(path.posix.join(channel.folder, "tvshow.nfo"));
+    if (library.storageProblem()) return { channel: q.get.get(channel.id), fresh: firstTime ? [] : fresh, entries: list.entries };
     if (fs.existsSync(abs(channel.folder)) && !fs.existsSync(nfo)) {
       fs.writeFileSync(nfo, tvshowNfo({ title: channel.name, plot: channel.description, channelId: channel.id, url: channel.url }));
     }
@@ -180,7 +182,7 @@ function createChannels({ db, config, library, downloads, log = console.log, aut
       id: c.id, name: c.name, handle: c.handle, description: c.description, url: c.url,
       avatar: c.avatar ? `/media/channel/${c.id}/avatar` : null,
       banner: c.banner ? `/media/channel/${c.id}/banner` : null,
-      subscribed: Boolean(sub), mode: sub ? sub.mode : null,
+      subscribed: Boolean(sub), mode: sub ? sub.mode : null, keepRule: c.keep_rule || null,
     };
   }
 

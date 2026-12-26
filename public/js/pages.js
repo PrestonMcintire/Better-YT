@@ -98,7 +98,8 @@ export async function homeView() {
   const grid = h("div", { class: "grid" });
   let filter = !videos.length ? "For you" : "All";
   // Finished videos only show under Watched, so All is what's left to see.
-  const FILTERS = { All: (v) => !v.progress?.completed, ...(recs.off ? {} : { "For you": null }), Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
+  // Downloaded is everything on the server, watched or not, with no suggestions.
+  const FILTERS = { All: (v) => !v.progress?.completed, ...(recs.off ? {} : { "For you": null }), Downloaded: () => true, Unwatched: (v) => !v.progress, "In progress": unfinished, Watched: (v) => v.progress?.completed };
   const bar = h("div");
 
   // "Not interested" takes a video out of the recommendations, with an undo.
@@ -188,8 +189,20 @@ export async function homeView() {
     }
   }
 
+  // Big libraries are drawn a page at a time.
+  const PAGE_SIZE = 120;
+  let pageEnd = PAGE_SIZE;
+  const moreRow = h("div", { class: "more-row" });
+  function drawCards(list) {
+    grid.replaceChildren(...list.slice(0, pageEnd).map((v) => card(v)));
+    const left = list.length - pageEnd;
+    moreRow.replaceChildren(...(left > 0 ? [h("button", { class: "btn", type: "button", onClick: () => { pageEnd += PAGE_SIZE; drawCards(list); } },
+      `Show more videos (${left.toLocaleString()} more)`)] : []));
+  }
+
   function draw() {
-    const filterChip = (name) => h("button", { class: `chip${filter === name ? " on" : ""}`, "aria-pressed": String(filter === name), onClick: () => { filter = name; draw(); } }, name);
+    moreRow.replaceChildren();
+    const filterChip = (name) => h("button", { class: `chip${filter === name ? " on" : ""}`, "aria-pressed": String(filter === name), onClick: () => { filter = name; pageEnd = PAGE_SIZE; draw(); } }, name);
     const topicChip = (t) => {
       const on = filter?.topic?.id === t.id;
       return h("button", { class: `chip topic${on ? " on" : ""}`, "aria-pressed": String(on), title: `Videos about “${t.name}”`, onClick: () => { filter = { topic: t }; draw(); } }, h("span", { class: "hash" }, "#"), t.name);
@@ -203,10 +216,11 @@ export async function homeView() {
       return;
     }
     const shown = filter === "All" ? mixed() : videos.filter(FILTERS[filter]);
-    grid.replaceChildren(...(shown.length ? shown.map((v) => card(v)) : [h("p", { class: "muted" }, filter === "All" && videos.length ? "You’ve watched everything here. Finished videos are under Watched." : "Nothing here.")]));
+    if (shown.length) return drawCards(shown);
+    grid.replaceChildren(...([h("p", { class: "muted" }, filter === "All" && videos.length ? "You’ve watched everything here. Finished videos are under Watched." : filter === "Downloaded" ? "Nothing is downloaded yet. Paste a YouTube link into the search box to download a video." : "Nothing here.")]));
   }
   draw();
-  return h("div", { class: "home" }, inProgress.length ? hero(inProgress) : null, bar, grid);
+  return h("div", { class: "home" }, inProgress.length ? hero(inProgress) : null, bar, grid, moreRow);
 }
 
 export function subscribeButton(ch, onChange) {
@@ -244,6 +258,31 @@ export async function subscriptionsView() {
   return h("div", null,
     h("div", { class: "channel-row" }, channels.map(channelChip)),
     h("div", { class: "grid" }, feed.map((v) => videoCard(v))));
+}
+
+const KEEP_CHOICES = [[null, "Everything"], ["newest:1", "Only the newest"], ["newest:3", "Newest 3"], ["newest:5", "Newest 5"], ["newest:10", "Newest 10"], ["newest:20", "Newest 20"], ["newest:50", "Newest 50"], ["newest:100", "Newest 100"],
+  ["days:7", "Downloaded in the last 7 days"], ["days:30", "Downloaded in the last 30 days"], ["days:90", "Downloaded in the last 90 days"], ["days:365", "Downloaded in the last year"]];
+
+/** Admins: how many of a channel's videos stay on the server. */
+function keepSetting(ch) {
+  const pick = h("select", { class: "btn", "aria-label": "Keep on the server" },
+    KEEP_CHOICES.map(([v, label]) => h("option", { value: String(v), selected: (ch.keepRule || null) === v }, label)));
+  const note = h("span", { class: "muted" });
+  pick.addEventListener("change", async () => {
+    const rule = pick.value === "null" ? null : pick.value;
+    try {
+      const r = await api("PUT", `/api/channels/${ch.id}/keep`, { rule });
+      ch.keepRule = r.rule;
+      note.textContent = r.pending ? `${r.pending} video${r.pending === 1 ? "" : "s"} will be deleted in 24 hours. See Server settings → Library.` : "Saved";
+    } catch (err) {
+      pick.value = String(ch.keepRule || null);
+      toast(err.message);
+    }
+  });
+  return h("div", null,
+    h("div", { class: "row" }, h("span", null, "Keep on the server"), pick),
+    h("p", { class: "muted" }, "Older videos are deleted after a day’s notice. Anything in someone’s Saved, Watch later, Liked or playlists stays."),
+    note);
 }
 
 export async function channelView(id) {
@@ -319,8 +358,9 @@ export async function channelView(id) {
       .filter(([v]) => v !== "all" || ch.mode === "all").map(([v, label]) => h("option", { value: v, selected: ch.mode === v }, label)));
   const modeErr = h("span", { class: "error" });
   mode.addEventListener("change", () => api("PUT", `/api/subscriptions/${ch.id}`, { mode: mode.value }).then(() => (modeErr.textContent = ""), (e) => (modeErr.textContent = e.message)));
+  const keepRow = app.account.role === "admin" ? keepSetting(ch) : null;
   const drawSettings = () => settings.replaceChildren(h("h2", null, "Channel settings"),
-    ch.subscribed ? h("div", { class: "row" }, h("span", null, "What to download"), mode) : h("p", { class: "muted" }, "Subscribe to choose what gets downloaded from this channel."), modeErr);
+    ch.subscribed ? h("div", { class: "row" }, h("span", null, "What to download"), mode) : h("p", { class: "muted" }, "Subscribe to choose what gets downloaded from this channel."), modeErr, keepRow);
   drawSettings();
   const cog = h("button", { class: "icon-btn round", "aria-label": "Channel settings", "aria-expanded": "false" }, icon("cog"));
   cog.addEventListener("click", () => { settings.hidden = !settings.hidden; cog.setAttribute("aria-expanded", String(!settings.hidden)); });

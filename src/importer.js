@@ -1,6 +1,7 @@
 /**
  * Bringing videos in from outside: the `import` folder in the media folder,
- * and a whole Better-YT 1.x library. Both go through one review list:
+ * and a whole Better-YT 1.x library (videos, progress, likes, playlists,
+ * subscriptions, accounts, clips, pinned videos and interests). Both go through one review list:
  * each video needs a YouTube ID; missing details are looked up on YouTube or
  * typed in; then everything is filed into the normal layout.
  */
@@ -80,7 +81,7 @@ function walk(dir, { depth = 6, max = MAX_FILES } = {}) {
   return out;
 }
 
-function createImporter({ db, config, library, settings, accounts, log, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+function createImporter({ db, config, library, settings, accounts, log, clips = null, recommender = null, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const folder = path.join(config.mediaDir, "import");
   try { fs.mkdirSync(folder, { recursive: true }); } catch { /* checked when scanning */ }
 
@@ -101,7 +102,7 @@ function createImporter({ db, config, library, settings, accounts, log, sleep = 
     channel: db.prepare("SELECT * FROM channels WHERE id = ?"),
     channels: db.prepare("SELECT id, name FROM channels ORDER BY name COLLATE NOCASE"),
     addChannel: db.prepare("INSERT OR IGNORE INTO channels (id, name, url, description, folder, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?, ?)"),
-    doneOld: db.prepare("SELECT old_id, video_id FROM imports WHERE source = 'old' AND status = 'done' AND old_id IS NOT NULL"),
+    doneOld: db.prepare("SELECT old_id, video_id, extra FROM imports WHERE source = 'old' AND status = 'done' AND old_id IS NOT NULL"),
     folderUsed: db.prepare("SELECT 1 FROM channels WHERE folder = ?"),
   };
 
@@ -183,34 +184,56 @@ function createImporter({ db, config, library, settings, accounts, log, sleep = 
     for (const e of history?.entries || []) if (e && e.videoId) watched.set(e.videoId, e.completedAt || Date.now());
     const oldSettings = readJson(path.join(r.system, "settings.json")) || {};
     const likedIds = new Set((oldSettings.playlists || []).find((p) => p && p.id === "liked")?.videoIds || []);
-    let found = 0;
     let missing = 0;
+    // 1.x could hold the same YouTube video more than once (each with its own ID).
+    // They become one video here, keeping the likes, progress and lists of all of them.
+    const byVideo = new Map();
+    for (const file of walk(r.meta)) {
+      if (path.basename(file) !== "info.json") continue;
+      const o = readJson(file);
+      if (!isOldInfo(o) || !o.mediaPath) continue;
+      const media = path.resolve(r.media, o.mediaPath);
+      if (!media.startsWith(r.media + path.sep) || !fs.existsSync(media)) { missing++; continue; }
+      const thumb = o.thumbPath ? path.resolve(r.media, o.thumbPath) : null;
+      const p = progress[o.id];
+      const done = p?.completed ? Number(p.updated) || Date.now() : null;
+      const one = {
+        info: fromOldInfo(o), media, infoPath: file, oldIds: [o.id],
+        thumb: thumb && thumb.startsWith(r.media + path.sep) && fs.existsSync(thumb) ? thumb : null,
+        liked: o.reaction === "like" || likedIds.has(o.id),
+        progress: p && !p.completed && Number.isFinite(Number(p.position)) ? { position: Number(p.position), duration: Number(p.duration) || null, at: Number(p.updated) || 0 } : null,
+        watchedAt: watched.get(o.id) || done || null,
+      };
+      const key = one.info.id || `file:${media}`;
+      const had = byVideo.get(key);
+      if (!had) { byVideo.set(key, one); continue; }
+      had.oldIds.push(o.id);
+      had.liked ||= one.liked;
+      had.thumb ||= one.thumb;
+      if (one.progress && (!had.progress || one.progress.at > had.progress.at)) had.progress = one.progress;
+      had.watchedAt = Math.max(had.watchedAt || 0, one.watchedAt || 0) || null;
+    }
     transaction(db, () => {
-      for (const file of walk(r.meta)) {
-        if (path.basename(file) !== "info.json") continue;
-        const o = readJson(file);
-        if (!isOldInfo(o) || !o.mediaPath) continue;
-        const media = path.resolve(r.media, o.mediaPath);
-        if (!media.startsWith(r.media + path.sep) || !fs.existsSync(media)) { missing++; continue; }
-        found++;
-        const thumb = o.thumbPath ? path.resolve(r.media, o.thumbPath) : null;
-        const p = progress[o.id];
-        upsert("old", media, {
-          info: fromOldInfo(o),
-          thumb: thumb && thumb.startsWith(r.media + path.sep) && fs.existsSync(thumb) ? thumb : null,
-          infoPath: file,
-          oldId: o.id,
+      for (const v of byVideo.values()) {
+        upsert("old", v.media, {
+          info: v.info, thumb: v.thumb, infoPath: v.infoPath, oldId: v.oldIds[0],
           extra: clean({
-            liked: o.reaction === "like" || likedIds.has(o.id) || undefined,
-            progress: p && Number.isFinite(Number(p.position)) ? { position: Number(p.position), duration: Number(p.duration) || null } : undefined,
-            watchedAt: watched.get(o.id) || undefined,
+            liked: v.liked || undefined,
+            progress: v.progress ? { position: v.progress.position, duration: v.progress.duration } : undefined,
+            watchedAt: v.watchedAt || undefined,
+            oldIds: v.oldIds.length > 1 ? v.oldIds : undefined,
           }),
         });
       }
     });
+    const found = byVideo.size;
     settings.set("oldLibraryPath", r.root);
     lookupSoon();
-    return { found, missing, playlists: (oldSettings.playlists || []).filter((p) => p && p.id !== "liked" && p.videoIds?.length).length, subscriptions: (oldSettings.channelSubscriptions || []).length, accounts: (readJson(path.join(r.system, "accounts.json"))?.users || []).length };
+    return {
+      found, missing, playlists: (oldSettings.playlists || []).filter((p) => p && p.id !== "liked" && p.videoIds?.length).length,
+      subscriptions: (oldSettings.channelSubscriptions || []).length, accounts: (readJson(path.join(r.system, "accounts.json"))?.users || []).length,
+      clips: Object.keys(readJson(path.join(r.system, "clips.json"))?.clips || {}).length,
+    };
   }
 
   // ---- looking up missing details on YouTube ----
@@ -310,12 +333,16 @@ function createImporter({ db, config, library, settings, accounts, log, sleep = 
     let r;
     try { r = oldRoots(root); } catch { return null; }
     const oldSettings = readJson(path.join(r.system, "settings.json")) || {};
-    const ids = new Map(q.doneOld.all().map((x) => [x.old_id, x.video_id]));
-    const out = { playlists: 0, subscriptions: 0, accounts: 0 };
+    const ids = new Map();
+    for (const x of q.doneOld.all()) {
+      ids.set(x.old_id, x.video_id);
+      for (const other of JSON.parse(x.extra || "{}").oldIds || []) ids.set(other, x.video_id);
+    }
+    const out = { playlists: 0, subscriptions: 0, accounts: 0, clips: 0, pinned: 0, topics: 0 };
 
     for (const p of oldSettings.playlists || []) {
       if (!p || p.id === "liked" || !Array.isArray(p.videoIds)) continue;
-      const items = p.videoIds.map((id) => ids.get(id)).filter(Boolean);
+      const items = [...new Set(p.videoIds.map((id) => ids.get(id)).filter(Boolean))];
       if (!items.length) continue;
       const list = lists.playlistNamed(addedBy, String(p.name || "Playlist").slice(0, 120));
       for (const id of items) lists.addTo(list, id, library.get(id) || {});
@@ -333,6 +360,28 @@ function createImporter({ db, config, library, settings, accounts, log, sleep = 
         q.addChannel.run(id, String(s.name || id).slice(0, 200), s.channelUrl || null, dir, now, now);
       }
       out.subscriptions += Number(db.prepare("INSERT OR IGNORE INTO subscriptions (account_id, channel_id, mode, created_at) VALUES (?, ?, ?, ?)").run(addedBy, id, mode, now).changes);
+    }
+
+    // Pinned videos are kept for good.
+    for (const old of oldSettings.pinnedVideoIds || []) {
+      const id = ids.get(old);
+      if (id) out.pinned += Number(db.prepare("UPDATE videos SET pinned = 1, storage = 'keep', pending_delete_at = NULL, pending_reason = NULL WHERE id = ? AND pinned = 0").run(id).changes);
+    }
+
+    // Clips were start and end times on a video; here they're cut into their own files.
+    if (clips) {
+      for (const c of Object.values(readJson(path.join(r.system, "clips.json"))?.clips || {})) {
+        const id = c && ids.get(c.videoId);
+        if (id && clips.importClip({ videoId: id, start: c.start, end: c.end, title: c.title }, addedBy)) out.clips++;
+      }
+    }
+
+    // Interests someone added by hand become topics for suggestions; automatic ones are worked out again here.
+    if (recommender) {
+      for (const t of readJson(path.join(r.system, "interests.json"))?.topics || []) {
+        if (!t || t.source !== "user" || (t.state && t.state !== "active") || typeof t.label !== "string") continue;
+        try { recommender.addTopic(addedBy, t.label, "general"); out.topics++; } catch { /* too long, too many, or topics are off */ }
+      }
     }
 
     // Passwords use the same format, so moved accounts sign in as before.
@@ -370,7 +419,12 @@ function createImporter({ db, config, library, settings, accounts, log, sleep = 
       try {
         if (rows.some((r) => r.source === "old")) {
           const f = finishOld(addedBy, lists);
-          if (f) job.note = `Also brought over ${f.playlists} playlist${f.playlists === 1 ? "" : "s"}, ${f.subscriptions} subscription${f.subscriptions === 1 ? "" : "s"} and ${f.accounts} account${f.accounts === 1 ? "" : "s"}.`;
+          if (f) {
+            const n = (count, one) => `${count} ${one}${count === 1 ? "" : "s"}`;
+            const parts = [n(f.playlists, "playlist"), n(f.subscriptions, "subscription"), n(f.accounts, "account"),
+              f.clips ? `${n(f.clips, "clip")} (being cut now)` : null, f.pinned ? n(f.pinned, "kept video") : null, f.topics ? n(f.topics, "topic") : null].filter(Boolean);
+            job.note = `Also brought over ${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}.`;
+          }
         }
       } catch (err) {
         log(`[import] finishing the old library: ${err.message}`);
@@ -439,9 +493,15 @@ function registerImport({ router, db, importer, lists, admin }) {
   router.post("/api/import/scan", async (req) => {
     admin(req);
     const body = await H.readJson(req);
+    // One field for both: the import folder (or nothing) scans that; any other folder must be a Better-YT 1.x data folder.
+    const wanted = String(body.path ?? "").trim();
+    const isFolder = body.source === "folder" || (body.source !== "old" && (!wanted || path.resolve(wanted) === path.resolve(importer.state().folder)));
     try {
-      return body.source === "old" ? importer.scanOld(body.path) : importer.scanFolder();
+      return isFolder ? { kind: "folder", ...importer.scanFolder() } : { kind: "old", ...importer.scanOld(wanted) };
     } catch (err) {
+      if (!isFolder && body.source !== "old" && /doesn’t look like/.test(err.message)) {
+        throw new H.HttpError(400, `That isn’t the import folder (${importer.state().folder}) or a Better-YT 1.x data folder.`);
+      }
       throw new H.HttpError(400, err.message);
     }
   });

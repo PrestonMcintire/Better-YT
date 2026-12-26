@@ -4,7 +4,7 @@ import { h, icon, logo, api, app, render, page, every, busy, emptyState, chips, 
 import { homeView, searchView, subscriptionsView, channelView, addView } from "./pages.js";
 import { watchView } from "./watch.js";
 import { clipsView, clipView } from "./clips.js";
-import { laterView, likedView, playlistsView, playlistView } from "./lists.js";
+import { laterView, likedView, savedView, playlistsView, playlistView } from "./lists.js";
 import { queueView } from "./queue.js";
 import { preferencesView, serverSettingsView } from "./settings.js";
 
@@ -173,11 +173,18 @@ function signInView() {
 }
 
 // ---------- app shell ----------
+
+/** "v2.0.0" with a small tag for a pre-release like "dev"; the full name on hover. */
+function versionLabel(version) {
+  const [main, pre] = String(version || "").split(/-(.+)/);
+  return h("span", { class: "version", title: `Better-YT ${version}` }, `v${main}`, pre ? h("span", { class: "version-tag" }, pre) : null);
+}
 const NAV = [
   { path: "/", label: "Home", icon: "home", fixed: true },
   { path: "/subscriptions", label: "Subscriptions", icon: "subs" },
   { path: "/watch-later", label: "Watch later", icon: "later" },
   { path: "/liked", label: "Liked", icon: "liked" },
+  { path: "/saved", label: "Saved", icon: "save" },
   { path: "/playlists", label: "Playlists", icon: "playlists" },
   { path: "/clips", label: "Clips", icon: "clips" },
 ];
@@ -189,6 +196,7 @@ const PAGES = {
   "/subscriptions": { title: "Subscriptions", view: subscriptionsView },
   "/watch-later": { title: "Watch later", view: laterView },
   "/liked": { title: "Liked", view: likedView },
+  "/saved": { title: "Saved", view: savedView },
   "/playlists": { title: "Playlists", view: playlistsView },
   "/clips": { title: "Clips", view: clipsView },
   "/preferences": { title: "Preferences", view: preferencesView },
@@ -299,7 +307,7 @@ function shell() {
     h("div", { class: "side-heading" }, "Channels"),
     channels,
     h("div", { class: "side-foot" },
-      h("span", { class: "mono version" }, `Better-YT ${app.status.version}`),
+      versionLabel(app.status.version),
       isAdmin ? h("a", { class: "icon-btn", href: "/settings", "aria-label": "Server settings", title: "Server settings" }, icon("cog")) : null));
   sortable(navList, ".nav-link", saveOrder);
   sortable(channels, ".channel-link", saveOrder);

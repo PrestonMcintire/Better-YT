@@ -4,6 +4,16 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const { pipeline } = require("node:stream");
+
+/** Sends a file; a read error or a disconnected client ends only this response. */
+function sendFile(file, res, options) {
+  const stream = options ? fs.createReadStream(file, options) : fs.createReadStream(file);
+  pipeline(stream, res, (err) => {
+    if (err && err.code !== "ERR_STREAM_PREMATURE_CLOSE") res.destroy();
+  });
+  return res;
+}
 
 const MAX_BODY = 1024 * 1024;
 const TYPES = {
@@ -25,7 +35,7 @@ class HttpError extends Error {
 }
 
 function parseCookies(header) {
-  const out = {};
+  const out = Object.create(null);
   for (const part of String(header || "").split(";")) {
     const i = part.indexOf("=");
     if (i < 1) continue;
@@ -45,14 +55,22 @@ function readJson(req, { maxBytes = MAX_BODY } = {}) {
     if (!type.startsWith("application/json")) return reject(new HttpError(415, "Send JSON."));
     let size = 0;
     const chunks = [];
+    let tooLarge = false;
     req.on("data", (c) => {
       size += c.length;
+      if (tooLarge) {
+        // Read and drop the rest so the answer reaches the browser; give up on a flood.
+        if (size > maxBytes * 16) req.destroy();
+        return;
+      }
       if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
         reject(new HttpError(413, "That request is too large."));
-        req.destroy();
       } else chunks.push(c);
     });
     req.on("end", () => {
+      if (tooLarge) return;
       if (!size) return resolve({});
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -140,8 +158,8 @@ function serveStatic(dir, req, res, pathname) {
     "Cache-Control": "no-cache",
   });
   if (req.method === "HEAD") res.end();
-  else fs.createReadStream(file).pipe(res);
+  else sendFile(file, res);
   return true;
 }
 
-module.exports = { HttpError, parseCookies, readJson, sendJson, securityHeaders, sameOrigin, createRouter, serveStatic };
+module.exports = { HttpError, sendFile, parseCookies, readJson, sendJson, securityHeaders, sameOrigin, createRouter, serveStatic };

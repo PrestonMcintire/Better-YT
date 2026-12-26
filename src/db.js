@@ -9,6 +9,34 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
+/** Makes a database file readable and writable only by its owner. */
+function privateFile(file) {
+  if (process.platform === "win32") return;
+  try {
+    const st = fs.statSync(file);
+    if ((st.mode & 0o777) !== 0o600) fs.chmodSync(file, 0o600);
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+}
+
+/** Creates an empty private file before SQLite writes to it. */
+function createPrivate(file) {
+  fs.closeSync(fs.openSync(file, "wx", 0o600));
+}
+
+/** Writes a consistent, private copy of a database. */
+function snapshotTo(db, file) {
+  createPrivate(file);
+  try {
+    db.prepare("VACUUM INTO ?").run(file);
+    privateFile(file);
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    throw err;
+  }
+}
+
 const MIGRATIONS = [
   {
     id: 1,
@@ -292,15 +320,86 @@ const MIGRATIONS = [
       CREATE INDEX channel_videos_order ON channel_videos (channel_id, first_seen DESC, list_order);
     `,
   },
+  {
+    id: 14,
+    name: "per-channel keep rules and pinned videos",
+    sql: `
+      ALTER TABLE channels ADD COLUMN keep_rule TEXT;
+      ALTER TABLE videos ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE videos ADD COLUMN pending_reason TEXT;
+    `,
+  },
+  {
+    id: 15,
+    name: "a Saved list for everyone",
+    // SQLite can't change a CHECK, so the table is rebuilt. Foreign keys are off
+    // meanwhile, or dropping the old table would empty every list.
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE lists_new (
+        id         INTEGER PRIMARY KEY,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        kind       TEXT NOT NULL CHECK (kind IN ('later', 'liked', 'saved', 'playlist')),
+        name       TEXT NOT NULL,
+        source_id  TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO lists_new (id, account_id, kind, name, source_id, created_at, updated_at)
+        SELECT id, account_id, kind, name, source_id, created_at, updated_at FROM lists;
+      DROP TABLE lists;
+      ALTER TABLE lists_new RENAME TO lists;
+      CREATE UNIQUE INDEX lists_special ON lists(account_id, kind) WHERE kind != 'playlist';
+    `,
+  },
+  {
+    id: 16,
+    name: "automatic download retries",
+    sql: `
+      ALTER TABLE downloads ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE downloads ADD COLUMN retry_at INTEGER;
+      CREATE INDEX clips_video ON clips (video_id);
+    `,
+  },
+  {
+    id: 17,
+    name: "watch history by video",
+    // Cleanup and suggestions ask when anyone last watched each video.
+    sql: `
+      CREATE INDEX watch_progress_video ON watch_progress (video_id, updated_at);
+    `,
+  },
 ];
 
 function open(file) {
-  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (file !== ":memory:") {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (!fs.existsSync(file)) createPrivate(file);
+    for (const ext of ["", "-wal", "-shm", "-journal"]) privateFile(file + ext);
+  }
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
-  migrate(db);
-  return db;
+  try {
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    if (file !== ":memory:") {
+      db.exec("PRAGMA journal_mode = WAL;");
+      for (const ext of ["-wal", "-shm"]) privateFile(file + ext);
+      // Existing backups contain the same private data.
+      const backups = path.join(path.dirname(file), "backups");
+      let names = [];
+      try { names = fs.readdirSync(backups); } catch (err) { if (err.code !== "ENOENT") throw err; }
+      for (const name of names) {
+        if (/^better-yt-(auto|manual|pre-update|pre-restore)-.*\.db$/.test(name)) {
+          const backup = path.join(backups, name);
+          if (fs.lstatSync(backup).isFile()) privateFile(backup);
+        }
+      }
+    }
+    migrate(db);
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }
 
 function migrate(db) {
@@ -308,10 +407,16 @@ function migrate(db) {
   const done = new Set(db.prepare("SELECT id FROM migrations").all().map((r) => r.id));
   for (const m of MIGRATIONS) {
     if (done.has(m.id)) continue;
-    transaction(db, () => {
-      db.exec(m.sql);
-      db.prepare("INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)").run(m.id, m.name, Date.now());
-    });
+    if (m.foreignKeysOff) db.exec("PRAGMA foreign_keys = OFF");
+    try {
+      transaction(db, () => {
+        db.exec(m.sql);
+        if (m.foreignKeysOff && db.prepare("PRAGMA foreign_key_check").all().length) throw new Error(`Migration ${m.id} broke a reference.`);
+        db.prepare("INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)").run(m.id, m.name, Date.now());
+      });
+    } finally {
+      if (m.foreignKeysOff) db.exec("PRAGMA foreign_keys = ON");
+    }
   }
 }
 
@@ -346,4 +451,4 @@ function settings(db) {
   };
 }
 
-module.exports = { open, transaction, settings, MIGRATIONS };
+module.exports = { open, transaction, settings, MIGRATIONS, privateFile, createPrivate, snapshotTo };

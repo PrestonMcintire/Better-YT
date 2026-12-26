@@ -208,3 +208,24 @@ test("a channel can be kept out of suggestions, and let back in", async (t) => {
   assert.equal((await s.call("DELETE", "/api/recommendations/blocked/UCbenchLabTest0000000001")).status, 200);
   assert.equal((await ids()).length, 2);
 });
+
+test("a channel can be kept out from Preferences by name, link or @handle", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  await s.call("POST", "/api/subscriptions", { channel: "https://www.youtube.com/@BenchLab", mode: "none" });
+  const blocked = async () => (await s.call("GET", "/api/recommendations/blocked")).body.channels.map((c) => c.id);
+  // By its name on this server, in any case.
+  let r = await s.call("POST", "/api/recommendations/blocked", { text: "bench lab" });
+  assert.deepEqual(r.body.channel, { id: "UCbenchLabTest0000000001", name: "Bench Lab" });
+  assert.deepEqual(await blocked(), ["UCbenchLabTest0000000001"]);
+  await s.call("DELETE", "/api/recommendations/blocked/UCbenchLabTest0000000001");
+  // By link or handle, looked up on YouTube.
+  r = await s.call("POST", "/api/recommendations/blocked", { text: "@BenchLab" });
+  assert.equal(r.body.channel.id, "UCbenchLabTest0000000001");
+  await s.call("DELETE", "/api/recommendations/blocked/UCbenchLabTest0000000001");
+  r = await s.call("POST", "/api/recommendations/blocked", { text: "https://www.youtube.com/channel/UCbenchLabTest0000000001" });
+  assert.equal(r.body.channel.name, "Bench Lab");
+  // Anything else is refused with a hint.
+  assert.equal((await s.call("POST", "/api/recommendations/blocked", { text: "https://www.youtube.com/watch?v=aaaaaaaaaa1" })).status, 400);
+  assert.equal((await s.call("POST", "/api/recommendations/blocked", { text: "Someone not here" })).status, 400);
+});

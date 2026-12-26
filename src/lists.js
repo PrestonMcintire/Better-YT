@@ -1,5 +1,5 @@
 /**
- * Each person's lists: Watch later, Liked, and their own playlists (some
+ * Each person's lists: Watch later, Liked, Saved, and their own playlists (some
  * saved from YouTube). Items may be videos that aren't downloaded yet, so a
  * little about each is kept with the item.
  */
@@ -8,10 +8,12 @@ const ytdlp = require("./ytdlp");
 const { transaction } = require("./db");
 const { parseLink, VIDEO_ID, CHANNEL_ID } = require("./lib/links");
 
-const SPECIAL = { later: "Watch later", liked: "Liked" };
+const SPECIAL = { later: "Watch later", liked: "Liked", saved: "Saved" };
+// Lists whose videos are downloaded (if they aren't yet) and kept.
+const KEEPS = new Set(["later", "saved"]);
 const MAX_ITEMS = 5000;
 
-function registerLists({ router, db, config, library, downloads, signedIn, canDownload }) {
+function registerLists({ router, db, config, library, downloads, signedIn, canDownload, onSaved = () => {} }) {
   const q = {
     special: db.prepare("SELECT * FROM lists WHERE account_id = ? AND kind = ?"),
     addList: db.prepare("INSERT INTO lists (account_id, kind, name, source_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"),
@@ -50,7 +52,7 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     return l;
   }
 
-  /** "later", "liked" or a playlist number that belongs to this person. */
+  /** "later", "liked", "saved" or a playlist number that belongs to this person. */
   function listOf(accountId, key) {
     if (Object.hasOwn(SPECIAL, key)) return special(accountId, key);
     const l = /^\d{1,12}$/.test(key) ? q.list.get(Number(key), accountId) : null;
@@ -83,6 +85,7 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     for (const it of items) {
       const d = describe(it.id, it);
       added += Number(q.addItem.run(list.id, it.id, d.title, d.channel, d.channelId, d.duration, pos, now).changes);
+      onSaved(it.id);
       pos += front ? -1 : 1;
     }
     q.touch.run(now, list.id);
@@ -105,7 +108,7 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     return (Array.isArray(body.items) ? body.items : body.id ? [body] : []).slice(0, MAX_ITEMS).filter((it) => it && VIDEO_ID.test(it.id));
   }
 
-  /** Watch later keeps videos: one that isn't downloaded yet is queued. */
+  /** Watch later and Saved keep videos: one that isn't downloaded yet is queued. */
   function keepForLater(account, items) {
     if (account.role === "guest") return 0;
     const missing = items.filter((it) => !library.has(it.id)).map((it) => ({ id: it.id, title: describe(it.id, it).title }));
@@ -164,7 +167,7 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     const items = itemsFrom(body);
     if (!items.length) throw new H.HttpError(400, "Nothing to add.");
     const added = transaction(db, () => addItems(l, items, { front: l.kind !== "playlist" }));
-    const queued = l.kind === "later" ? keepForLater(a, items) : 0;
+    const queued = KEEPS.has(l.kind) ? keepForLater(a, items) : 0;
     return { added, queued };
   });
 
@@ -196,6 +199,7 @@ function registerLists({ router, db, config, library, downloads, signedIn, canDo
     return {
       later: rows.some((r) => r.kind === "later"),
       liked: rows.some((r) => r.kind === "liked"),
+      saved: rows.some((r) => r.kind === "saved"),
       playlists: rows.filter((r) => r.kind === "playlist").map((r) => r.id),
     };
   }

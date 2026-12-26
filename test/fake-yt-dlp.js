@@ -57,6 +57,19 @@ if (mode === "fail") {
   process.stderr.write("WARNING: noise\nERROR: [youtube] abc: Sign in to confirm you're not a bot\n");
   process.exit(1);
 }
+if (mode === "network" || mode === "network-once") {
+  const counter = process.env.FAKE_YTDLP_COUNTER;
+  const count = counter && fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0;
+  if (counter) fs.writeFileSync(counter, String(count + 1));
+  if (mode === "network" || count === 0) {
+    process.stderr.write("ERROR: [youtube] abc: connection reset ECONNRESET\n");
+    process.exit(1);
+  }
+}
+if (mode === "private") {
+  process.stderr.write("ERROR: [youtube] abc: Private video\n");
+  process.exit(1);
+}
 if (mode === "403-once" && !args.join(" ").includes("player_client=web_safari")) {
   process.stderr.write("ERROR: unable to download video data: HTTP Error 403: Forbidden\n");
   process.exit(1);

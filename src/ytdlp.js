@@ -107,7 +107,7 @@ function run(config, args, { onLine, signal, timeoutMs = 6 * 60 * 60 * 1000 } = 
       if (code === 0) return resolve(out);
       if (signal?.aborted) return reject(Object.assign(new Error("Cancelled."), { cancelled: true }));
       const parsed = parseYtDlpError(err || `yt-dlp exited with code ${code}`);
-      reject(Object.assign(new Error(parsed.message), { raw: parsed.raw, retryable: parsed.retryable }));
+      reject(Object.assign(new Error(parsed.message), { raw: parsed.raw, retryable: parsed.retryable, category: parsed.category }));
     });
   });
 }

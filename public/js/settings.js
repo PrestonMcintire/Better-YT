@@ -13,95 +13,150 @@ async function savePrefs(changes) {
 }
 
 /**
- * A list of topics of one kind with an Add box. Suggestion topics can be
- * paused by clicking them, and show "auto" when Better-YT added them.
+ * A list shown as chips, with a status on the header line and an Add box
+ * under it. `chip(item, redraw)` draws one; `add(text)` returns the new item;
+ * `count(items)` says how many there are, in words.
  */
-function topicEditor(all, kind, placeholder) {
-  let topics = all.filter((t) => t.kind === kind);
-  const list = h("div", { class: "topic-list" });
-  const input = h("input", { class: "input slim", placeholder, maxlength: 60, "aria-label": placeholder });
-  const add = h("button", { class: "btn", type: "button" }, icon("plus", 16), "Add");
+function chipList({ label, hint, items, placeholder, addLabel = "Add", chip, add, count }) {
+  const list = h("div", { class: "chip-list" });
+  const status = h("span", { class: "list-status" });
+  const input = h("input", { class: "input slim", placeholder, maxlength: 200, "aria-label": placeholder });
+  const addBtn = h("button", { class: "btn", type: "button" }, icon("plus", 16), addLabel);
   const err = h("span", { class: "error" });
-  const pill = (t) => {
-    const name = kind === "tab" ? `#${t.name}` : t.name;
-    const label = kind === "general"
-      ? h("button", { class: "topic-name", type: "button", "aria-pressed": String(t.on), title: t.on ? "Pause this topic" : "Use this topic again", onClick: async () => {
-        try { Object.assign(t, (await api("PUT", `/api/topics/${t.id}`, { on: !t.on })).topic); draw(); } catch (e) { toast(e.message); }
-      } }, name, t.origin === "auto" ? h("span", { class: "auto-tag" }, "auto") : null)
-      : h("span", { class: "topic-name" }, name);
-    const remove = h("button", { class: "icon-btn tiny", type: "button", "aria-label": `Remove ${t.name}`, title: t.origin === "auto" ? "Remove (it won’t be added again)" : "Remove", onClick: async () => {
-      try { await api("DELETE", `/api/topics/${t.id}`); topics = topics.filter((x) => x.id !== t.id); draw(); } catch (e) { toast(e.message); }
-    } }, icon("close", 14));
-    return h("span", { class: `topic-pill${t.on === false ? " off" : ""}` }, label, remove);
+  const draw = () => {
+    list.replaceChildren(...items.map((it) => chip(it, { draw, drop: () => { items = items.filter((x) => x !== it); draw(); } })));
+    list.hidden = !items.length;
+    status.replaceChildren(items.length ? count(items)
+      : h("button", { class: "link-btn muted", type: "button", onClick: () => input.focus() }, "None yet — add one"));
   };
-  const draw = () => list.replaceChildren(...(topics.length ? topics.map(pill) : [h("span", { class: "muted" }, "None yet.")]));
-  add.addEventListener("click", () => busy(add, err, async () => {
+  addBtn.addEventListener("click", () => busy(addBtn, err, async () => {
     if (!input.value.trim()) return input.focus();
-    const { topic } = await api("POST", "/api/topics", { name: input.value, kind });
-    topics = [...topics.filter((t) => t.id !== topic.id), topic];
+    const it = await add(input.value);
+    items = [...items.filter((x) => x.id !== it.id), it];
     input.value = "";
     draw();
   }));
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add.click(); } });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addBtn.click(); } });
   draw();
-  return h("div", { class: "topic-edit" }, list, h("div", { class: "toolbar" }, input, add), err);
+  return h("div", { class: "chips-row" },
+    h("div", { class: "chips-head" }, h("span", { class: "row-text" }, label, hint ? h("small", null, hint) : null), status),
+    list, h("div", { class: "toolbar list-add" }, input, addBtn), err);
 }
 
-/** Channels kept out of suggestions with "Don't suggest from …"; × lets one back in. */
-async function blockedRow() {
-  let { channels } = await api("GET", "/api/recommendations/blocked").catch(() => ({ channels: [] }));
-  const list = h("div", { class: "topic-list" });
-  const draw = () => list.replaceChildren(...(channels.length ? channels.map((c) => h("span", { class: "topic-pill" }, h("span", { class: "topic-name" }, c.name),
-    h("button", { class: "icon-btn tiny", type: "button", "aria-label": `Suggest ${c.name} again`, title: "Suggest again", onClick: async () => {
-      try { await api("DELETE", `/api/recommendations/blocked/${encodeURIComponent(c.id)}`); channels = channels.filter((x) => x.id !== c.id); draw(); } catch (e) { toast(e.message); }
-    } }, icon("close", 14)))) : [h("span", { class: "muted" }, "None.")]));
-  draw();
-  return h("div", { class: "row topics-row" },
-    h("span", { class: "row-text" }, "Channels not suggested", h("small", null, "Added with “Don’t suggest from …” in a suggestion’s ⋯ menu. Remove one to let it back in.")),
-    h("div", { class: "topic-edit" }, list));
+/** One chip: name, optional badges, then its controls. */
+const chipTag = ({ name, paused = false, badges = [], controls = [] }) =>
+  h("span", { class: `chip-tag${paused ? " paused" : ""}` },
+    h("span", { class: "chip-name" }, name),
+    ...badges.map((b) => h("span", { class: "auto-tag" }, b)),
+    ...controls);
+
+const chipBtn = (ic, label, run) => h("button", { class: "icon-btn tiny", type: "button", "aria-label": label, title: label, onClick: async () => {
+  try { await run(); } catch (e) { toast(e.message); }
+} }, icon(ic, 14));
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Suggestion topics: pausable, some added automatically. */
+function topicsList(all) {
+  return chipList({
+    label: "Topics",
+    hint: "Each is searched on YouTube every 4 hours and its videos are mixed into For you and All. Pause one to stop it for now.",
+    items: all.filter((t) => t.kind === "general"),
+    placeholder: "Add a topic, like Sirens",
+    add: async (name) => (await api("POST", "/api/topics", { name, kind: "general" })).topic,
+    count: (items) => {
+      const paused = items.filter((t) => !t.on).length;
+      return plural(items.length, "topic") + (paused ? ` · ${paused} paused` : "");
+    },
+    chip: (t, { draw, drop }) => chipTag({
+      name: t.name, paused: !t.on,
+      badges: [t.origin === "auto" ? "auto" : null, t.on ? null : "paused"].filter(Boolean),
+      controls: [
+        chipBtn(t.on ? "pause" : "play", t.on ? `Pause ${t.name}` : `Use ${t.name} again`, async () => {
+          Object.assign(t, (await api("PUT", `/api/topics/${t.id}`, { on: !t.on })).topic);
+          draw();
+        }),
+        chipBtn("close", t.origin === "auto" ? `Remove ${t.name} (it won’t be added again)` : `Remove ${t.name}`, async () => {
+          await api("DELETE", `/api/topics/${t.id}`);
+          drop();
+        }),
+      ],
+    }),
+  });
 }
 
-/** Preferences → Recommendations → Topics: ones mixed into suggestions, and Home tabs. */
-async function topicRows(server, sources, source) {
-  if (!server.topics) return [row("Topics", "An admin has turned topic searches off on this server.", h("span"))];
-  const { topics } = await api("GET", "/api/topics");
-  return [
-    h("p", { class: "muted small-heading" }, "Topics"),
-    h("div", { class: "row topics-row" },
-      h("span", { class: "row-text" }, "Mixed into suggestions", h("small", null, "Each is searched on YouTube every 4 hours and its videos are mixed into For you and All. Click one to pause it.")),
-      topicEditor(topics, "general", "Add a topic, like Sirens")),
-    source("topics", "Add topics automatically", "From words that keep coming up in what you watch and like (marked “auto”). Remove one and it won’t come back."),
-    h("div", { class: "row topics-row" },
-      h("span", { class: "row-text" }, "Tabs on Home", h("small", null, "Each gets its own tab on Home with everything YouTube finds for it. Only you add these; they aren’t mixed into suggestions.")),
-      topicEditor(topics, "tab", "Add a tab, like Trains")),
-  ];
+/** Topics that get their own tab on Home. */
+function tabsList(all) {
+  return chipList({
+    label: "Tabs on Home",
+    hint: "Each gets its own tab on Home with everything YouTube finds for it. Only you add these; they aren’t mixed into suggestions.",
+    items: all.filter((t) => t.kind === "tab"),
+    placeholder: "Add a tab, like Trains",
+    add: async (name) => (await api("POST", "/api/topics", { name, kind: "tab" })).topic,
+    count: (items) => plural(items.length, "tab"),
+    chip: (t, { drop }) => chipTag({
+      name: `#${t.name}`,
+      controls: [chipBtn("close", `Remove the ${t.name} tab`, async () => { await api("DELETE", `/api/topics/${t.id}`); drop(); })],
+    }),
+  });
 }
 
-/** Preferences → Recommendations: on/off, where suggestions come from, how many in All. */
-async function recommendationsSection(p, recsAmount) {
+/** Channels kept out of suggestions; × lets one back in. */
+async function blockedList() {
+  const { channels } = await api("GET", "/api/recommendations/blocked").catch(() => ({ channels: [] }));
+  return chipList({
+    label: "Channels not suggested",
+    hint: "Their videos never show up in suggestions. Add one here or with “Don’t suggest from …” in a suggestion’s ⋯ menu.",
+    items: channels,
+    placeholder: "Channel link, @handle or name",
+    addLabel: "Add channel",
+    add: async (text) => (await api("POST", "/api/recommendations/blocked", { text })).channel,
+    count: (items) => plural(items.length, "channel"),
+    chip: (c, { drop }) => chipTag({
+      name: c.name,
+      controls: [chipBtn("close", `Suggest ${c.name} again`, async () => {
+        await api("DELETE", `/api/recommendations/blocked/${encodeURIComponent(c.id)}`);
+        drop();
+      })],
+    }),
+  });
+}
+
+const group = (heading, ...rows) => h("div", { class: "rec-group" }, heading ? h("p", { class: "muted small-heading" }, heading) : null, ...rows);
+
+/** Preferences → Suggestions: on/off, where they come from, topics, tabs, blocked channels, how many in All. */
+async function suggestionsSection(p) {
   const server = await api("GET", "/api/recommendations/settings").catch(() => ({ enabled: true, topics: true }));
-  if (!server.enabled) return section("Recommendations", h("p", { class: "muted" }, "An admin has turned recommendations off on this server."));
+  if (!server.enabled) return section("Suggestions", h("p", { class: "muted" }, "An admin has turned suggestions off on this server."));
   const sources = { ...p.recsSources };
-  const source = (key, label, hint, locked = false) => {
-    const toggle = toggleButton(locked ? false : sources[key], label, async (on) => {
-      sources[key] = on;
-      await savePrefs({ recsSources: { ...sources } });
-    });
-    if (locked) toggle.disabled = true;
-    return row(label, locked ? "An admin has turned topic searches off on this server." : hint, toggle);
-  };
+  const source = (key, label, hint) => row(label, hint, toggleButton(sources[key], label, async (on) => {
+    sources[key] = on;
+    await savePrefs({ recsSources: { ...sources } });
+  }));
+  const topicsOff = h("p", { class: "muted" }, "An admin has turned topic searches off on this server, so topics and tabs aren’t used.");
+  const { topics } = server.topics ? await api("GET", "/api/topics") : { topics: [] };
+
+  const amount = h("select", { class: "btn", "aria-label": "Suggestions shown in All" },
+    [["none", "None"], ["few", "4 of 30"], ["some", "8 of 30"], ["many", "16 of 30"]].map(([v, l]) => h("option", { value: v, selected: p.recsInAll === v }, l)));
+  amount.addEventListener("change", () => savePrefs({ recsInAll: amount.value }).catch((e) => toast(e.message)));
+
   const details = h("div", { class: "sub-rows" },
-    h("p", { class: "muted small-heading" }, "Suggest videos from"),
-    source("subscribed", "Channels I subscribe to", "New uploads from your subscriptions."),
-    source("watched", "Channels I watch", "More from channels you finish videos from, even ones you don’t subscribe to."),
-    source("server", "Videos on this server", "Unwatched videos already downloaded here, and channels other people on this server follow."),
-    ...(await topicRows(server, sources, source)),
-    await blockedRow(),
-    row("How many in “All”", "Mixed in among your videos on Home. “For you” always shows them all.", recsAmount));
-  details.hidden = !p.recommendations;
-  return section("Recommendations",
-    row("Recommend videos", "Suggestions on Home, worked out on this server from what you watch, like and subscribe to. Turn this off to hide them completely.",
-      toggleButton(p.recommendations, "Recommend videos", async (on) => { await savePrefs({ recommendations: on }); details.hidden = !on; })),
+    group("Suggest videos from", h("div", { class: "indent" },
+      source("subscribed", "Channels I subscribe to", "New uploads from your subscriptions."),
+      source("watched", "Channels I watch", "More from channels you finish videos from, even ones you don’t subscribe to."),
+      source("server", "Videos on this server", "Unwatched videos already downloaded here, and channels other people on this server follow."))),
+    server.topics
+      ? group(null, topicsList(topics),
+        source("topics", "Add topics automatically", "From words that keep coming up in what you watch and like. They’re marked “auto”; remove one and it won’t come back."))
+      : group("Topics", topicsOff),
+    server.topics ? group(null, tabsList(topics)) : null,
+    group(null, await blockedList()),
+    group(null, row("Suggestions shown in All", "Mixed in among your videos on Home. For you always shows all of them, up to 30.", amount)));
+  const setOn = (on) => { details.inert = !on; details.classList.toggle("dimmed", !on); };
+  setOn(p.recommendations);
+  return section("Suggestions",
+    row("Suggest videos", "Suggestions on Home, in For you and All, worked out on this server from what you watch, like and subscribe to. Turn this off to hide them completely.",
+      toggleButton(p.recommendations, "Suggest videos", async (on) => { await savePrefs({ recommendations: on }); setOn(on); })),
     details);
 }
 
@@ -143,9 +198,6 @@ export async function preferencesView() {
     return h("div", { class: "row" }, h("span", { class: "row-text sb-name" }, dot, info.name), sel);
   });
 
-  const recsAmount = h("select", { class: "btn", "aria-label": "How many recommendations in All" },
-    [["none", "None"], ["few", "A few (4)"], ["some", "Some (8)"], ["many", "Many (16)"]].map(([v, l]) => h("option", { value: v, selected: p.recsInAll === v }, l)));
-  recsAmount.addEventListener("change", () => savePrefs({ recsInAll: recsAmount.value }));
   const keys = [["Space or K", "Play or pause"], ["J / L", "Back or forward 10 seconds"], ["← / →", "Back or forward 5 seconds"], ["M", "Mute"], ["F", "Full screen"], ["0–9", "Jump to 0–90%"], ["Shift+N / Shift+P", "Next or previous in the queue"], ["Enter", "Skip the segment you’re asked about"], ["Backspace", "Undo the last skip"], ["H", "Jump to the highlight"]];
 
   return h("div", { class: "settings-page" },
@@ -156,7 +208,7 @@ export async function preferencesView() {
       row("Autoplay", "Play the next video when one ends.", toggleButton(p.autoplay, "Autoplay", (v) => savePrefs({ autoplay: v }))),
       row("Show comments", "Saved comments, or the top comments from YouTube for videos that aren’t downloaded.", toggleButton(p.showComments, "Show comments", (v) => savePrefs({ showComments: v }))),
       row("Show dislikes", "Estimates from Return YouTube Dislike, since YouTube hides the real number. Your server asks that service about each video you open.", toggleButton(p.dislikes, "Show dislikes", (v) => savePrefs({ dislikes: v })))),
-    await recommendationsSection(p, recsAmount),
+    await suggestionsSection(p),
     section("SponsorBlock", h("p", { class: "muted" }, "Segments come from the SponsorBlock community. Choose what happens to each kind."), sbRows),
     await signInSection(),
     myDataSection(),
@@ -194,11 +246,11 @@ const PANELS = {
       row("Media folder", "Set when Better-YT is installed.", h("span", { class: "mono" }, s.system.mediaDir)),
       row("In the library", null, h("span", { class: "mono" }, `${s.system.videos} videos · ${s.system.channels} channels · ${gb(s.system.libraryBytes)}`)),
       row("Free space", null, h("span", { class: "mono" }, gb(s.system.freeBytes))),
-      row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos and anything in someone’s Watch later, Liked or playlists never are.", limit),
+      row("Cache size limit", "For videos from “Download and play” or marked “Can be cleaned up”. When it’s full, the least recently used are deleted after a day’s notice. Kept videos don’t count, and anything in someone’s Saved, Watch later, Liked or playlists is never deleted. To limit what a channel keeps, use the channel’s settings.", limit),
       row("Longest clip", "How long a clip anyone can make may be. Clips are saved as their own files and never cleaned up.", clipMax)),
-    section("Recommendations",
-      row("Recommendations", "Suggestions on Home for everyone. Off hides them on every account and stops all background YouTube searches for them.", toggleButton(s.recsEnabled, "Recommendations", (on) => put({ recsEnabled: on }))),
-      row("Topic searches", "Lets topics search YouTube, both the ones people add and the automatic ones. Off keeps recommendations but sends no search words to YouTube.", toggleButton(s.recsTopics, "Topic searches", (on) => put({ recsTopics: on })))),
+    section("Suggestions",
+      row("Suggestions", "Suggested videos on Home for everyone. Off hides them on every account and stops all background YouTube searches for them.", toggleButton(s.recsEnabled, "Suggestions", (on) => put({ recsEnabled: on }))),
+      row("Topic searches", "Lets topics search YouTube, both the ones people add and the automatic ones. Off keeps suggestions but sends no search words to YouTube.", toggleButton(s.recsTopics, "Topic searches", (on) => put({ recsTopics: on })))),
       await cleanupSection()];
   },
   import: importPanel,
@@ -304,32 +356,24 @@ async function importPanel() {
   const wrap = h("div", { class: "settings-page" });
   const err = h("p", { class: "error", role: "alert" });
 
-  // ---- sources ----
-  const scanFolder = h("button", { class: "btn" }, "Scan the folder");
-  const folderNote = h("span", { class: "mono" });
-  scanFolder.addEventListener("click", () => busy(scanFolder, err, async () => {
-    const r = await api("POST", "/api/import/scan", { source: "folder" });
-    folderNote.textContent = `${r.found} video${r.found === 1 ? "" : "s"} found`;
-    await refresh();
-  }));
-  const oldPath = h("input", { class: "input slim wide", value: st.oldPath || "", placeholder: "/path/to/old/better-yt/data", "aria-label": "Better-YT 1.x data folder" });
-  const scanOld = h("button", { class: "btn" }, "Scan");
-  const oldNote = h("p", { class: "mono" });
-  scanOld.addEventListener("click", () => busy(scanOld, err, async () => {
-    const r = await api("POST", "/api/import/scan", { source: "old", path: oldPath.value });
-    oldNote.textContent = `Found ${r.found} video${r.found === 1 ? "" : "s"}${r.missing ? ` (${r.missing} listed but missing their file)` : ""}, ${r.playlists} playlist${r.playlists === 1 ? "" : "s"}, ${r.subscriptions} subscription${r.subscriptions === 1 ? "" : "s"} and ${r.accounts} account${r.accounts === 1 ? "" : "s"}. Playlists, subscriptions and accounts come over after the videos are imported.`;
-    group = "Ready";
+  // ---- source: the import folder, or (once, for moving from 1.x) an old data folder ----
+  const where = h("input", { class: "input slim wide mono", value: st.folder, placeholder: st.folder, "aria-label": "Folder to import from" });
+  const scan = h("button", { class: "btn" }, "Scan");
+  const note = h("p", { class: "mono" });
+  const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  scan.addEventListener("click", () => busy(scan, err, async () => {
+    const r = await api("POST", "/api/import/scan", { path: where.value });
+    note.textContent = r.kind === "old"
+      ? `Better-YT 1.x: ${plural(r.found, "video")}${r.missing ? ` (${r.missing} missing their file)` : ""}, ${plural(r.playlists, "playlist")}, ${plural(r.subscriptions, "subscription")}, ${plural(r.accounts, "account")}${r.clips ? ` and ${plural(r.clips, "clip")}` : ""}. Lists, subscriptions, accounts and clips come over after the videos.`
+      : `${plural(r.found, "video")} found.`;
+    if (r.kind === "old") group = "Ready";
     await refresh();
   }));
 
   const sources = [
-    section("Import folder",
-      h("p", { class: "muted" }, "Put video files in this folder, then scan it. Better-YT needs each video’s YouTube ID: put it in the file name, like “Title [dQw4w9WgXcQ].mp4”, or keep yt-dlp’s .info.json beside the video. Everything else is looked up on YouTube. Each subfolder becomes a playlist. Imported files are moved out of the folder."),
-      h("div", { class: "path" }, st.folder),
-      h("div", { class: "toolbar" }, scanFolder, folderNote)),
-    section("Move from Better-YT 1.x",
-      h("p", { class: "muted" }, "Choose the old data folder, the one that contains “media”, “meta” and “system”. Videos, comments, watch progress, likes, playlists, subscriptions and accounts come over; old passwords keep working. With Docker, add the old folder as a volume first (for example /old)."),
-      h("div", { class: "toolbar" }, oldPath, scanOld), oldNote),
+    section("Import videos",
+      h("p", { class: "muted" }, "Put video files in the import folder, then scan it. Each video needs its YouTube ID, in the file name like “Title [dQw4w9WgXcQ].mp4” or in yt-dlp’s .info.json beside it; the rest is looked up. Subfolders become playlists, and imported files move out of the folder. A Better-YT 1.x data folder can be scanned here too."),
+      h("div", { class: "toolbar import-source" }, where, scan), note),
   ];
 
   // ---- review ----
@@ -420,7 +464,7 @@ async function importPanel() {
 
 // ---------------- sign-in, backups, updates ----------------
 
-const PART_NAMES = { settings: "Server settings", accounts: "Accounts", lists: "Lists and playlists", progress: "Watch progress", subscriptions: "Subscriptions", preferences: "Preferences" };
+const PART_NAMES = { settings: "Server settings and kept videos", accounts: "Accounts", lists: "Lists and playlists", progress: "Watch progress", subscriptions: "Subscriptions", preferences: "Preferences, topics and blocked channels" };
 
 function saveFile(name, data) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -472,7 +516,7 @@ async function signInSection() {
 
 function myDataSection() {
   return section("My data",
-    row("Export", "Your lists, playlists, watch progress, subscriptions and preferences, as a file. Videos aren’t included.",
+    row("Export", "Your lists, playlists, watch progress, subscriptions, preferences, topics and blocked channels, as a file. Videos aren’t included.",
       h("button", { class: "btn", onClick: async () => { try { saveFile(`better-yt-my-data-${today()}.json`, await api("GET", "/api/me/export")); } catch (e) { toast(e.message); } } }, "Export")),
     row("Import", "Adds what’s in a file you exported, here or on another Better-YT. Nothing is removed.",
       h("button", { class: "btn", onClick: async () => {
@@ -677,6 +721,11 @@ async function cookiesSection() {
     err);
 }
 
+const keepLabel = (rule) => {
+  const [kind, n] = String(rule).split(":");
+  return kind === "newest" ? `newest ${n}` : n === "365" ? "last year" : `last ${n} days`;
+};
+
 async function cleanupSection() {
   const c = await api("GET", "/api/cleanup");
   const used = c.limitBytes ? `${gb(c.cacheBytes)} of ${gb(c.limitBytes)}` : `${gb(c.cacheBytes)} (no limit)`;
@@ -684,19 +733,20 @@ async function cleanupSection() {
   if (c.limitBytes) fill.style.width = `${Math.min(100, (100 * c.cacheBytes) / c.limitBytes)}%`;
   const left = (t) => { const hrs = Math.max(0, Math.round((t - Date.now()) / 3600000)); return hrs < 1 ? "within the hour" : `in ${hrs} h`; };
   return section("Cleanable videos",
+    c.paused ? h("p", { class: "notice", role: "status" }, c.paused) : null,
     row("Used", `${c.cacheVideos} cleanable video${c.cacheVideos === 1 ? "" : "s"}. Kept videos use ${gb(c.keptBytes)} and never count.`, h("span", { class: "mono" }, used)),
     c.limitBytes ? h("span", { class: "bar" }, fill) : null,
     h("h3", null, `Pending deletion · ${c.pending.length}`),
     c.pending.length ? h("div", { class: "user-list" }, c.pending.map((p) => h("div", { class: "user-row" },
       h("a", { class: "list-link", href: `/watch/${p.id}` },
         h("span", { class: "thumb small-thumb" }, h("img", { src: p.thumb, alt: "", loading: "lazy" })),
-        h("span", { class: "row-text" }, h("span", null, p.title), h("small", null, `${p.channel} · ${gb(p.bytes)} · deleted ${left(p.deleteAt)}`))),
+        h("span", { class: "row-text" }, h("span", null, p.title), h("small", null, `${p.channel} · ${gb(p.bytes)} · ${p.reason === "channel" ? `over the channel’s limit (${keepLabel(p.rule)})` : "cache full"} · deleted ${left(p.deleteAt)}`))),
       h("div", { class: "toolbar" },
         h("button", { class: "btn", onClick: () => api("POST", `/api/cleanup/${p.id}/keep`, {}).then(reloadPage) }, "Keep"),
         h("button", { class: "btn", onClick: async () => {
           if (await dialog("Delete it now?", `${p.title} and its files are deleted.`, [{ label: "Cancel", value: false }, { label: "Delete", value: true, primary: true, danger: true }])) { await api("POST", `/api/cleanup/${p.id}/delete`, {}); reloadPage(); }
         } }, "Delete now")))))
-      : h("p", { class: "muted" }, "Nothing. When the cache is over its limit, the least recently used videos show here a day before they’re deleted. Watching or keeping one saves it."));
+      : h("p", { class: "muted" }, "Nothing. Videos show here a day before they’re deleted: the least recently used when the cache is over its limit, and older ones from channels set to keep only some (in each channel’s settings). Watching one puts it off; Keep saves it for good."));
 }
 
 async function streamingSection() {

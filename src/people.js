@@ -48,7 +48,7 @@ function createPreferences(db) {
       const out = {};
       for (const [k, p] of Object.entries(PREFS)) out[k] = structuredClone(p.default);
       for (const r of all.all(accountId)) {
-        if (!PREFS[r.key]) continue;
+        if (!Object.hasOwn(PREFS, r.key)) continue;
         const v = JSON.parse(r.value);
         out[r.key] = r.key === "sponsorblock" || r.key === "recsSources" ? { ...out[r.key], ...v } : v;
       }
@@ -57,7 +57,7 @@ function createPreferences(db) {
     /** Saves the known, valid keys; returns an error message for the first bad one. */
     set(accountId, changes) {
       for (const [k, v] of Object.entries(changes || {})) {
-        if (!PREFS[k]) return `Unknown preference “${k}”.`;
+        if (!Object.hasOwn(PREFS, k)) return `Unknown preference “${k}”.`;
         if (!PREFS[k].valid(v)) return `That value for “${k}” isn’t allowed.`;
       }
       for (const [k, v] of Object.entries(changes || {})) put.run(accountId, k, JSON.stringify(v));

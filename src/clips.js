@@ -115,8 +115,26 @@ function createClips({ db, config, library, settings, log }) {
     const name = String(title ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || `${video.title} (${stamp(s)})`.slice(0, 120);
     const id = `clip-${crypto.randomBytes(4).toString("hex")}`;
     q.add.run(id, video.id, video.channelId, name, video.title, s, e, account.id, Date.now());
+    db.prepare("UPDATE videos SET pending_delete_at = NULL, pending_reason = NULL WHERE id = ?").run(video.id);
     kick();
     return shape(q.get.get(id), account);
+  }
+
+  /**
+   * Queues a clip brought over from Better-YT 1.x: same checks, but no length
+   * limit (it was allowed there). Returns false for a clip that's already here.
+   */
+  function importClip({ videoId, start, end, title }, accountId) {
+    const video = library.get(videoId);
+    const s = Math.round(Number(start) * 10) / 10;
+    const e = Math.round(Number(end) * 10) / 10;
+    if (!video || !Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e - s < MIN_SECONDS) return false;
+    if (video.duration && e > video.duration + 1) return false;
+    const name = String(title ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || `${video.title} (${stamp(s)})`.slice(0, 120);
+    if (db.prepare("SELECT 1 FROM clips WHERE video_id = ? AND start_s = ? AND end_s = ? AND title = ?").get(video.id, s, e, name)) return false;
+    q.add.run(`clip-${crypto.randomBytes(4).toString("hex")}`, video.id, video.channelId, name, video.title, s, e, accountId, Date.now());
+    kick();
+    return true;
   }
 
   // ---- the background job ----
@@ -169,6 +187,7 @@ function createClips({ db, config, library, settings, log }) {
   }
 
   function fileClip(r, out, thumb) {
+    library.assertStorage();
     const episode = L.nextSpecial(q.used.all(r.channel_id).map((x) => x.episode));
     const p = L.episodePaths({ channelName: r.channel, channelId: r.channel_id, season: L.SPECIALS_SEASON, episode, title: r.title, id: r.id });
     const folder = path.posix.join(r.folder, L.seasonFolder(L.SPECIALS_SEASON));
@@ -201,6 +220,7 @@ function createClips({ db, config, library, settings, log }) {
   function remove(id) {
     const r = q.get.get(id);
     if (!r) return false;
+    if (r.file) library.assertStorage();
     if (r.file) {
       const file = abs(r.file);
       const stem = file.replace(/\.[a-z0-9]{2,5}$/i, "");
@@ -225,7 +245,13 @@ function createClips({ db, config, library, settings, log }) {
     all: (account) => q.all.all().map((r) => shape(r, account)),
     ofChannel: (channelId, account) => q.ofChannel.all(channelId).map((r) => shape(r, account)),
     ofVideo: (videoId, account) => q.ofVideo.all(videoId).map((r) => shape(r, account)),
-    retry: (id) => { const ok = q.retry.run(id).changes > 0; kick(); return ok; },
+    importClip,
+    retry: (id) => {
+      const ok = q.retry.run(id).changes > 0;
+      if (ok) db.prepare("UPDATE videos SET pending_delete_at = NULL, pending_reason = NULL WHERE id = (SELECT video_id FROM clips WHERE id = ?)").run(id);
+      kick();
+      return ok;
+    },
     /** Waits for nothing: stops the current cut, which starts over next time. */
     close: () => { closed = true; life.abort(); },
   };

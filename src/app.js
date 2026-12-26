@@ -255,29 +255,30 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
         return res.end();
       }
       res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${stat.size}`, "Content-Length": end - start + 1 });
-      return req.method === "HEAD" ? res.end() : fs.createReadStream(file, { start, end }).pipe(res);
+      return req.method === "HEAD" ? res.end() : H.sendFile(file, res, { start, end });
     }
     res.writeHead(200, { ...headers, "Content-Length": stat.size });
-    return req.method === "HEAD" ? res.end() : fs.createReadStream(file).pipe(res);
+    return req.method === "HEAD" ? res.end() : H.sendFile(file, res);
   }
 
   const mediaFile = registerViewing({ router, db, config, library, downloads, channels, lookup, signedIn, canDownload, log, onWatched: (id) => cleanup.touched(id), onOpened: (accountId, id) => recommender.opened(accountId, id) });
-  registerCleanup({ router, cleanup, admin });
+  registerCleanup({ router, cleanup, library, admin });
   const installer = createYtdlpInstaller({ config, settings, log, autoCheck });
   registerYtdlp({ router, config, settings, installer, admin });
   const invidious = createInvidious({ settings, log });
   registerInvidious({ router, settings, invidious, signedIn, admin, log });
 
-  const lists = registerLists({ router, db, config, library, downloads, signedIn, canDownload });
-  const importer = createImporter({ db, config, library, settings, accounts, log, sleep });
+  // Saving a video to any list takes it off "Pending deletion" straight away.
+  const lists = registerLists({ router, db, config, library, downloads, signedIn, canDownload, onSaved: (id) => cleanup.touched(id) });
+  const clips = createClips({ db, config, library, settings, log });
+  const importer = createImporter({ db, config, library, settings, accounts, log, sleep, clips, recommender });
   registerImport({ router, db, importer, lists, admin });
   const snapshots = createSnapshots({ db, config, log, auto: autoCheck });
   registerBackup({ router, db, config, settings, snapshots, exporter: createExporter({ db, config, settings }), signedIn, admin });
   const updates = registerUpdates({ router, config, settings, snapshots, admin, log, autoCheck });
   registerPeople({ router, db, config, settings, accounts, library, downloads, signedIn, admin });
   registerExtras({ router, db, config, library, lookup, signedIn, cache: createCache(db), log });
-  const clips = createClips({ db, config, library, settings, log });
-  registerRecommendations({ router, recommender, signedIn });
+  registerRecommendations({ router, recommender, channels, signedIn });
   registerClips({ router, clips, settings, signedIn, canDownload });
 
   const MEDIA_TYPES = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime" };
@@ -351,6 +352,7 @@ function createApp({ config, db, log = console.log, sleep, autoCheck = true }) {
   handle.channels = channels;
   handle.importer = importer;
   handle.cleanup = cleanup;
+  handle.downloads = downloads;
   handle.lookup = lookup;
   handle.clips = clips;
   handle.recommender = recommender;

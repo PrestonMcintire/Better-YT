@@ -56,7 +56,7 @@ function registerViewing({ router, db, config, library, downloads, channels, loo
         p.position, p.duration AS p_duration, p.completed, p.updated_at AS watched_at
       FROM videos v JOIN channels c ON c.id = v.channel_id
       LEFT JOIN watch_progress p ON p.video_id = v.id AND p.account_id = ?
-      ORDER BY v.added_at DESC LIMIT 1000`),
+      ORDER BY v.added_at DESC LIMIT 100000`),
     search: db.prepare(`SELECT v.id, v.title, v.duration, v.thumb IS NOT NULL AS has_thumb, c.id AS channel_id, c.name AS channel
       FROM videos v JOIN channels c ON c.id = v.channel_id
       WHERE v.title LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' ORDER BY v.added_at DESC LIMIT 100`),

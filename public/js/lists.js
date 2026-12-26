@@ -1,4 +1,4 @@
-/* Watch later, Liked, Playlists and a single playlist. */
+/* Saved, Watch later, Liked, Playlists and a single playlist. */
 import { h, icon, api, app, emptyState, toast, dialog, duration, sortable } from "./ui.js";
 import { videoMenu } from "./cards.js";
 import { playQueue } from "./playqueue.js";
@@ -6,11 +6,13 @@ import { playQueue } from "./playqueue.js";
 const EMPTY = {
   later: ["Nothing saved for later", "Use Watch later on a video. Videos here are kept: cleanup never deletes them, and ones that aren’t downloaded yet are downloaded for you."],
   liked: ["No liked videos yet", "Press Like under a video and it appears here."],
+  saved: ["Nothing saved yet", "Press Save under a video, or Save in its ⋯ menu. Saved videos are kept: cleanup never deletes them, and ones that aren’t downloaded yet are downloaded for you."],
   playlist: ["This playlist is empty", "Use Save on a video, or “Save to playlist…” in a video’s ⋯ menu."],
 };
 
 export const laterView = () => listView("later");
 export const likedView = () => listView("liked");
+export const savedView = () => listView("saved");
 export const playlistView = (id) => listView(id);
 
 async function listView(key) {

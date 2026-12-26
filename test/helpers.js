@@ -54,7 +54,7 @@ async function start(env = {}) {
     database.close();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { call, client, base, until, stop, config, database, lines, app };
+  return { call, client, base, until, stop, config, database, lines, app, server };
 }
 
 module.exports = { start };

@@ -121,7 +121,20 @@ export async function watchView(id) {
       later.replaceChildren(icon("later", 18), on ? "In Watch later" : "Watch later");
     } catch (err) { toast(err.message); }
   });
-  const save = h("button", { class: "btn pill", onClick: () => saveDialog(v).catch((err) => toast(err.message)) }, icon("save", 18), "Save");
+  // Save keeps the video in your Saved list (downloading it if needed); playlists are in the ⋯ menu.
+  const save = h("button", { class: `btn pill${saved.saved ? " on" : ""}`, "aria-pressed": String(saved.saved) }, icon("save", 18), saved.saved ? "Saved" : "Save");
+  save.addEventListener("click", async () => {
+    const on = save.getAttribute("aria-pressed") !== "true";
+    try {
+      if (on) {
+        const r = await api("POST", "/api/lists/saved/items", v);
+        toast(r.queued ? "Saved · downloading it so it’s kept" : "Saved", { label: "Add to playlist", run: () => saveDialog(v) });
+      } else await api("DELETE", `/api/lists/saved/items/${v.id}`);
+      save.setAttribute("aria-pressed", String(on));
+      save.classList.toggle("on", on);
+      save.replaceChildren(icon("save", 18), on ? "Saved" : "Save");
+    } catch (err) { toast(err.message); }
+  });
   // Clips are cut from the file on the server, so only saved videos have the button.
   const clip = libraryPlayer && app.account.role !== "guest" ? h("button", { class: "btn pill", "aria-expanded": "false" }, icon("clips", 18), "Clip") : null;
   clip?.addEventListener("click", () => {

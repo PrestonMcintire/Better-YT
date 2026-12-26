@@ -120,11 +120,22 @@ async function finish({ issuer, clientId, clientSecret, redirectUri }, params, f
   const tokens = await getJson(doc.token_endpoint, { method: "POST", headers, body });
   if (!tokens.id_token) throw new Error("The provider didn’t return an ID token.");
   const claims = await verifyIdToken(doc, tokens.id_token, { clientId, clientSecret, nonce: flow.nonce });
+  // Some providers (Authelia 4.39 and later, by default) put name and email only
+  // in userinfo. It's only used if it describes the same person as the ID token.
+  let extra = {};
+  const str = (v) => (typeof v === "string" && v ? v : null);
+  if ((!str(claims.email) || !(str(claims.name) || str(claims.preferred_username))) && doc.userinfo_endpoint && tokens.access_token) {
+    try {
+      const info = await getJson(doc.userinfo_endpoint, { headers: { authorization: `Bearer ${tokens.access_token}`, accept: "application/json" } });
+      if (info && info.sub === claims.sub) extra = info;
+    } catch { /* name and email are optional */ }
+  }
+  const pick = (k) => str(claims[k]) || str(extra[k]);
   return {
     issuer: trim(doc.issuer),
     sub: claims.sub,
-    email: typeof claims.email === "string" ? claims.email : null,
-    name: typeof claims.name === "string" ? claims.name : typeof claims.preferred_username === "string" ? claims.preferred_username : null,
+    email: pick("email"),
+    name: pick("name") || pick("preferred_username"),
   };
 }
 

@@ -14,14 +14,15 @@ const crypto = require("node:crypto");
 const { CHANNEL_ID } = require("./lib/links");
 const H = require("./http");
 const L = require("./lib/layout");
-const { transaction } = require("./db");
+const { transaction, snapshotTo } = require("./db");
+const { KEEP_RULES } = require("./cleanup");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEEP_AUTO = 7;
 const NAME = /^better-yt-(auto|manual|pre-update|pre-restore)-[0-9TZ-]+(-[0-9A-Za-z.]+)?\.db$/;
 const PARTS = ["settings", "accounts", "lists", "progress", "subscriptions", "preferences"];
 const SECRET_SETTINGS = ["proxy"];
-const INTERNAL_SETTINGS = ["setupCompletedAt", "oldLibraryPath", "ssoAdminSignedIn"];
+const INTERNAL_SETTINGS = ["setupCompletedAt", "oldLibraryPath", "ssoAdminSignedIn", "mediaStorageId", "pendingPinnedVideos"];
 const FORMAT = "better-yt-export";
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-").replace(/-\d{3}Z$/, "Z");
@@ -33,8 +34,11 @@ function createSnapshots({ db, config, log, auto = true }) {
 
   function make(kind = "manual", label = "") {
     fs.mkdirSync(dir, { recursive: true });
-    const name = `better-yt-${kind}-${stamp()}${label ? `-${String(label).replace(/[^0-9A-Za-z.]/g, "")}` : ""}.db`;
-    db.prepare("VACUUM INTO ?").run(path.join(dir, name));
+    const base = `better-yt-${kind}-${stamp()}${label ? `-${String(label).replace(/[^0-9A-Za-z.]/g, "")}` : ""}`;
+    // Two in the same second get -2, -3… rather than failing.
+    let name = `${base}.db`;
+    for (let i = 2; fs.existsSync(path.join(dir, name)); i++) name = `${base}-${i}.db`;
+    snapshotTo(db, path.join(dir, name));
     if (kind === "auto") prune();
     return describe(name);
   }
@@ -134,7 +138,19 @@ function createExporter({ db, config, settings }) {
     if (want.has("lists")) out.lists = people.flatMap((a) => q.lists.all(a.id).map((l) => ({ account: a.id, kind: l.kind, name: l.name, sourceId: l.source_id, items: q.items.all(l.id) })));
     if (want.has("progress")) out.progress = people.flatMap((a) => q.progress.all(a.id).map((p) => ({ account: a.id, ...p })));
     if (want.has("subscriptions")) out.subscriptions = people.flatMap((a) => q.subs.all(a.id).map((s) => ({ account: a.id, channel: { id: s.id, name: s.name, url: s.url, handle: s.handle }, mode: s.mode, notify: s.notify, createdAt: s.created_at })));
-    if (want.has("preferences")) out.preferences = people.flatMap((a) => q.prefs.all(a.id).map((p) => ({ account: a.id, key: p.key, value: JSON.parse(p.value) })));
+    if (want.has("preferences")) {
+      out.preferences = people.flatMap((a) => q.prefs.all(a.id).map((p) => ({ account: a.id, key: p.key, value: JSON.parse(p.value) })));
+      out.topics = people.flatMap((a) => db.prepare("SELECT name, kind, origin, state, created_at FROM topics WHERE account_id = ?").all(a.id)
+        .map((t) => ({ account: a.id, name: t.name, kind: t.kind, origin: t.origin, state: t.state, createdAt: t.created_at })));
+      out.blockedChannels = people.flatMap((a) => db.prepare("SELECT channel_id, name, created_at FROM rec_blocked WHERE account_id = ?").all(a.id)
+        .map((c) => ({ account: a.id, channelId: c.channel_id, name: c.name, createdAt: c.created_at })));
+    }
+    if (want.has("settings")) {
+      out.channelRules = db.prepare("SELECT id, name, url, handle, keep_rule FROM channels WHERE keep_rule IS NOT NULL").all()
+        .map((c) => ({ channel: { id: c.id, name: c.name, url: c.url, handle: c.handle }, rule: c.keep_rule }));
+      const pinned = db.prepare("SELECT id FROM videos WHERE pinned = 1").all().map((v) => v.id);
+      out.pinnedVideos = [...new Set([...pinned, ...settings.get("pendingPinnedVideos", [])])];
+    }
     if (passphrase) out.secrets = lock(secrets, passphrase);
     return out;
   }
@@ -196,7 +212,7 @@ function createExporter({ db, config, settings }) {
         if (mode === "replace") clear("lists");
         for (const l of file.lists) {
           const acc = owner(l.account);
-          if (!acc || !["later", "liked", "playlist"].includes(l.kind)) continue;
+          if (!acc || !["later", "liked", "saved", "playlist"].includes(l.kind)) continue;
           let row = l.kind === "playlist"
             ? db.prepare("SELECT * FROM lists WHERE account_id = ? AND kind = 'playlist' AND (name = ? OR (source_id IS NOT NULL AND source_id = ?))").get(acc, l.name, l.sourceId || null)
             : db.prepare("SELECT * FROM lists WHERE account_id = ? AND kind = ?").get(acc, l.kind);
@@ -258,6 +274,69 @@ function createExporter({ db, config, settings }) {
           bump("preferences", Number(put.run(acc, p.key, JSON.stringify(p.value)).changes));
         }
       }
+
+      // ---- topics and channels kept out of suggestions (part of preferences) ----
+      if (want.has("preferences")) {
+        if (Array.isArray(file.topics)) {
+          if (mode === "replace") clear("topics");
+          const add = db.prepare("INSERT INTO topics (account_id, name, kind, origin, state, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
+          for (const t of file.topics) {
+            if (!t || typeof t !== "object") continue;
+            const acc = owner(t.account);
+            const name = typeof t.name === "string" ? t.name.trim() : "";
+            if (!acc || name.length < 2 || name.length > 60) continue;
+            if (!["tab", "general"].includes(t.kind) || !["manual", "auto"].includes(t.origin) || !["on", "off", "removed"].includes(t.state)) continue;
+            bump("topics", Number(add.run(acc, name, t.kind, t.origin, t.state, Number(t.createdAt) || now).changes));
+          }
+        }
+        if (Array.isArray(file.blockedChannels)) {
+          if (mode === "replace") clear("rec_blocked");
+          const add = db.prepare("INSERT INTO rec_blocked (account_id, channel_id, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+          for (const c of file.blockedChannels) {
+            if (!c || typeof c !== "object") continue;
+            const acc = owner(c.account);
+            if (!acc || typeof c.channelId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(c.channelId)) continue;
+            bump("blockedChannels", Number(add.run(acc, c.channelId, typeof c.name === "string" ? c.name.slice(0, 120) : null, Number(c.createdAt) || now).changes));
+          }
+        }
+      }
+
+      // ---- channel retention and videos an admin kept (part of server settings) ----
+      if (want.has("settings") && !onlyFor) {
+        if (Array.isArray(file.channelRules)) {
+          if (mode === "replace") db.prepare("UPDATE channels SET keep_rule = NULL").run();
+          for (const r of file.channelRules) {
+            const c = r && r.channel;
+            if (!c || typeof c.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || !KEEP_RULES.includes(r.rule)) continue;
+            if (!db.prepare("SELECT 1 FROM channels WHERE id = ?").get(c.id)) {
+              let dir = L.channelPaths({ channelName: c.name || c.id, channelId: c.id }).dir;
+              if (db.prepare("SELECT 1 FROM channels WHERE folder = ?").get(dir)) dir = L.channelPaths({ channelName: c.id, channelId: c.id }).dir;
+              db.prepare("INSERT INTO channels (id, name, url, handle, description, folder, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)")
+                .run(c.id, String(c.name || c.id).slice(0, 200), typeof c.url === "string" ? c.url : null, typeof c.handle === "string" ? c.handle : null, dir, now, now);
+            }
+            const sql = mode === "replace"
+              ? "UPDATE channels SET keep_rule = ? WHERE id = ?"
+              : "UPDATE channels SET keep_rule = ? WHERE id = ? AND keep_rule IS NULL";
+            bump("channelRules", Number(db.prepare(sql).run(r.rule, c.id).changes));
+          }
+        }
+        if (Array.isArray(file.pinnedVideos)) {
+          if (mode === "replace") db.prepare("UPDATE videos SET pinned = 0").run();
+          const pending = new Set(mode === "replace" ? [] : settings.get("pendingPinnedVideos", []));
+          const pin = db.prepare("UPDATE videos SET storage = 'keep', pinned = 1, pending_delete_at = NULL, pending_reason = NULL WHERE id = ? AND pinned = 0");
+          for (const id of new Set(file.pinnedVideos)) {
+            if (typeof id !== "string" || !L.VIDEO_ID.test(id)) continue;
+            if (db.prepare("SELECT 1 FROM videos WHERE id = ?").get(id)) {
+              bump("pinnedVideos", Number(pin.run(id).changes));
+            } else if (!pending.has(id)) {
+              pending.add(id);
+              bump("pinnedVideos", 1);
+            }
+          }
+          if (pending.size) settings.set("pendingPinnedVideos", [...pending]);
+          else settings.remove("pendingPinnedVideos");
+        }
+      }
     });
     return counts;
   }
@@ -276,7 +355,7 @@ function registerBackup({ router, db, config, settings, snapshots, exporter, sig
     const file = snapshots.file(req.params.name);
     if (!file) throw new H.HttpError(404, "That backup doesn’t exist.");
     res.writeHead(200, { "Content-Type": "application/vnd.sqlite3", "Content-Disposition": `attachment; filename="${req.params.name}"`, "Content-Length": fs.statSync(file).size });
-    fs.createReadStream(file).pipe(res);
+    H.sendFile(file, res);
   });
 
   const parts = (list) => (Array.isArray(list) ? list.filter((p) => PARTS.includes(p)) : []);

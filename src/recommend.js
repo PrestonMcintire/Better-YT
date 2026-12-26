@@ -29,7 +29,7 @@
 const ytdlp = require("./ytdlp");
 const { createPreferences } = require("./people");
 const H = require("./http");
-const { VIDEO_ID } = require("./lib/links");
+const { VIDEO_ID, CHANNEL_ID, parseLink } = require("./lib/links");
 
 const DAY = 24 * 60 * 60 * 1000;
 const HALF_LIFE_DAYS = 30;
@@ -43,7 +43,8 @@ const W = { topic: 0.8, affinity: 1.0, subscription: 0.6, like: 0.5, interest: 0
 const AMOUNTS = { none: 0, few: 4, some: 8, many: 16 };
 
 const STOP = new Set(("a an the and or of in on to for with my at is it by from new this that how what why you your our are was be its not " +
-  "video videos official full hd 4k live part episode ep vs feat ft just about into out up best first").split(" "));
+  "video videos official full hd 4k live part episode ep vs feat ft just about into out up best first " +
+  "youtube channel shorts 60fps uhd 1080p 2160p remastered").split(" "));
 
 function words(title) {
   return [...new Set(String(title || "").toLowerCase()
@@ -84,6 +85,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     revive: db.prepare("UPDATE topics SET state = 'on', origin = 'manual' WHERE id = ?"),
     setState: db.prepare("UPDATE topics SET state = ? WHERE id = ? AND account_id = ?"),
     dropTopic: db.prepare("DELETE FROM topics WHERE id = ? AND account_id = ?"),
+    channelByIdOrName: db.prepare("SELECT id, name FROM channels WHERE id = ? OR name = ? COLLATE NOCASE LIMIT 1"),
     blocked: db.prepare("SELECT channel_id, name FROM rec_blocked WHERE account_id = ? ORDER BY created_at DESC"),
     block: db.prepare("INSERT INTO rec_blocked (account_id, channel_id, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING"),
     unblock: db.prepare("DELETE FROM rec_blocked WHERE account_id = ? AND channel_id = ?"),
@@ -399,6 +401,8 @@ function createRecommender({ db, config, cache, library, settings, log }) {
     },
     /** Channels someone doesn't want suggested (their own downloads and subscriptions still show elsewhere). */
     blockedChannels: (accountId) => q.blocked.all(accountId).map((r) => ({ id: r.channel_id, name: r.name || r.channel_id })),
+    /** A channel on this server by ID or exact name (any case). */
+    knownChannel: (text) => q.channelByIdOrName.get(text, text) || null,
     blockChannel: (accountId, channelId, name) => q.block.run(accountId, channelId, String(name || "").slice(0, 120) || null, Date.now()),
     unblockChannel: (accountId, channelId) => q.unblock.run(accountId, channelId).changes > 0,
     /** Pauses or resumes a suggestion topic. */
@@ -436,7 +440,7 @@ function createRecommender({ db, config, cache, library, settings, log }) {
   };
 }
 
-function registerRecommendations({ router, recommender, signedIn }) {
+function registerRecommendations({ router, recommender, channels, signedIn }) {
   /** What the server allows, so Preferences can say so. */
   router.get("/api/recommendations/settings", (req) => (signedIn(req), recommender.serverSettings()));
   router.get("/api/recommendations", (req) => {
@@ -470,7 +474,23 @@ function registerRecommendations({ router, recommender, signedIn }) {
   router.get("/api/recommendations/blocked", (req) => ({ channels: recommender.blockedChannels(signedIn(req).id) }));
   router.post("/api/recommendations/blocked", async (req) => {
     const a = signedIn(req);
-    const { channelId, name } = await H.readJson(req);
+    const { channelId, name, text } = await H.readJson(req);
+    // From Preferences: a channel's name (if it's on this server), link, @handle or ID.
+    if (typeof text === "string") {
+      const wanted = text.trim().slice(0, 200);
+      let c = wanted ? recommender.knownChannel(wanted) : null;
+      if (!c) {
+        const link = CHANNEL_ID.test(wanted) ? { kind: "channel", url: `https://www.youtube.com/channel/${wanted}/videos` } : parseLink(wanted);
+        if (!link || link.kind !== "channel") throw new H.HttpError(400, "Paste a channel link or @handle, or type the name of a channel on this server.");
+        try {
+          c = (await channels.refresh(link)).channel;
+        } catch {
+          throw new H.HttpError(404, "Couldn’t find that channel on YouTube.");
+        }
+      }
+      recommender.blockChannel(a.id, c.id, c.name);
+      return { ok: true, channel: { id: c.id, name: c.name } };
+    }
     if (!CHANNEL.test(channelId || "")) throw new H.HttpError(400, "Choose a channel.");
     recommender.blockChannel(a.id, channelId, name);
     return { ok: true };

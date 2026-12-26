@@ -15,6 +15,12 @@ services:
       - "${BETTER_YT_MEDIA:-./media}:/media"
     environment:
       TRUST_PROXY: "${TRUST_PROXY:-0}"
+      BETTER_YT_MIN_FREE_MB: "${BETTER_YT_MIN_FREE_MB:-1000}"
+      # Optional; empty means the default.
+      BYT_FORCE_PASSWORD_LOGIN: "${BYT_FORCE_PASSWORD_LOGIN:-}"
+      BETTER_YT_UPDATE_TOKEN: "${BETTER_YT_UPDATE_TOKEN:-}"
+      RYD_URL: "${RYD_URL:-}"
+      SPONSORBLOCK_URL: "${SPONSORBLOCK_URL:-}"
 
   # ---- Optional: streaming with Invidious ---------------------------------
   # Plays videos without downloading them. Off unless started with:

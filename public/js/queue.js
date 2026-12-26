@@ -5,6 +5,7 @@ export async function queueView() {
   const isAdmin = app.account.role === "admin";
   const wrap = h("div", { class: "queue" });
   const error = h("p", { class: "error", role: "alert" });
+  const paused = h("p", { class: "notice", role: "status", hidden: true });
   const act = (fn) => async () => { error.textContent = ""; try { await fn(); await refresh(); } catch (err) { error.textContent = err.message; } };
 
   const input = h("textarea", { class: "input area", rows: 3, "aria-label": "YouTube links, one per line", placeholder: "Paste video, playlist or channel links, one per line" });
@@ -45,8 +46,10 @@ export async function queueView() {
 
   async function refresh() {
     const q = await api("GET", "/api/downloads");
-    status.textContent = !q.running ? "Stopped" : q.current ? "Downloading" : q.waiting.length ? "Waiting between downloads" : "Idle";
-    status.dataset.state = q.running ? "on" : "off";
+    status.textContent = !q.running ? "Stopped" : q.pausedReason ? "Paused" : q.current ? "Downloading" : q.waiting.length ? "Waiting between downloads" : "Idle";
+    status.dataset.state = q.running && !q.pausedReason ? "on" : "off";
+    paused.textContent = q.pausedReason || "";
+    paused.hidden = !q.pausedReason;
     if (toggle) {
       toggle.textContent = q.running ? "Stop" : "Start";
       toggle.onclick = act(() => api("PUT", "/api/downloads/settings", { running: !q.running }));
@@ -85,7 +88,7 @@ export async function queueView() {
   wrap.append(
     h("div", { class: "section-head" }, status, toggle),
     h("div", { class: "card" }, input, h("div", { class: "toolbar" }, keep, h("span", { class: "spacer" }), addBtn), addNote),
-    error,
+    error, paused,
     h("h2", null, "Up next"), upList,
     timing,
     historyHead, history);

@@ -15,7 +15,7 @@ test("Watch later, Liked and playlists keep order and per-person state", async (
   await downloaded(s, ["BenchLab001", "BenchLab002"]);
 
   await s.call("POST", "/api/lists/liked/items", { id: "BenchLab001" });
-  assert.deepEqual((await s.call("GET", "/api/videos/BenchLab001/saved")).body, { later: false, liked: true, playlists: [] });
+  assert.deepEqual((await s.call("GET", "/api/videos/BenchLab001/saved")).body, { later: false, liked: true, saved: false, playlists: [] });
 
   // Watch later puts the newest first and queues anything not downloaded.
   await s.call("POST", "/api/lists/later/items", { id: "BenchLab001" });
@@ -194,4 +194,55 @@ test("library videos can be downloaded as a file", async (t) => {
   const res = await s.call("GET", "/media/video/BenchLab001?download=1");
   assert.match(res.headers.get("content-disposition"), /^attachment; filename=".*\[BenchLab001\]\.mp4"; filename\*=UTF-8''/);
   assert.equal((await s.call("GET", "/media/video/BenchLab001")).headers.get("content-disposition"), null);
+});
+
+test("Save keeps a video without a playlist, downloading it if needed", async (t) => {
+  const s = await start();
+  t.after(s.stop);
+  await downloaded(s, ["BenchLab001"]);
+  await s.call("POST", "/api/lists/saved/items", { id: "BenchLab001" });
+  assert.deepEqual((await s.call("GET", "/api/videos/BenchLab001/saved")).body, { later: false, liked: false, saved: true, playlists: [] });
+  // One that isn't on the server yet is queued for download, kept.
+  const r = await s.call("POST", "/api/lists/saved/items", { id: "aaaaaaaaaa9", title: "Not here yet" });
+  assert.equal(r.body.queued, 1);
+  assert.deepEqual((await s.call("GET", "/api/lists/saved")).body.items.map((i) => i.id), ["aaaaaaaaaa9", "BenchLab001"]);
+  assert.equal((await s.call("GET", "/api/lists")).body.lists.length, 0, "Saved isn't a playlist");
+  // An admin deleting it is warned.
+  const refused = await s.call("DELETE", "/api/videos/BenchLab001");
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /Saved/);
+  await s.call("DELETE", "/api/lists/saved/items/BenchLab001");
+  assert.equal((await s.call("GET", "/api/videos/BenchLab001/saved")).body.saved, false);
+});
+
+test("the Saved migration keeps every existing list and item", () => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { MIGRATIONS, open } = require("../src/db");
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "byt-mig-"));
+  const file = path.join(dir, "old.db");
+  // A database as it was before migration 15, with lists in it.
+  const old = new DatabaseSync(file);
+  old.exec("PRAGMA foreign_keys = ON; CREATE TABLE migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)");
+  for (const m of MIGRATIONS.filter((x) => x.id < 15)) {
+    old.exec(m.sql);
+    old.prepare("INSERT INTO migrations VALUES (?, ?, 0)").run(m.id, m.name);
+  }
+  old.prepare("INSERT INTO accounts (id, name, email, role, created_at) VALUES (1, 'A', 'a@example.test', 'admin', 0)").run();
+  old.exec(`INSERT INTO lists (id, account_id, kind, name, created_at, updated_at) VALUES (1, 1, 'liked', 'Liked', 0, 0), (2, 1, 'playlist', 'Mine', 0, 0);
+    INSERT INTO list_items (list_id, video_id, position, added_at) VALUES (1, 'aaaaaaaaaa1', 1, 0), (2, 'aaaaaaaaaa2', 1, 0), (2, 'aaaaaaaaaa3', 2, 0);`);
+  old.close();
+  const db = open(file);
+  {
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM list_items").get().n, 3);
+    assert.deepEqual(db.prepare("SELECT id, kind FROM lists ORDER BY id").all().map((r) => [r.id, r.kind]), [[1, "liked"], [2, "playlist"]]);
+    db.prepare("INSERT INTO lists (account_id, kind, name, created_at, updated_at) VALUES (1, 'saved', 'Saved', 0, 0)").run();
+    // Lists still cascade to their items.
+    db.prepare("DELETE FROM lists WHERE id = 2").run();
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM list_items").get().n, 1);
+  }
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -30,10 +30,32 @@ export function videoMenu(v, extra = null) {
         const r = await api("POST", "/api/lists/later/items", v);
         toast(r.queued ? "Saved to Watch later · downloading it" : "Saved to Watch later");
       }),
-      item("Save to playlist…", "save", () => saveDialog(v)),
+      item("Save", "save", async () => {
+        const r = await api("POST", "/api/lists/saved/items", v);
+        toast(r.queued ? "Saved · downloading it so it’s kept" : "Saved");
+      }),
+      item("Save to playlist…", "playlists", () => saveDialog(v)),
       v.inLibrary !== false ? h("a", { role: "menuitem", href: `/media/video/${v.id}?download=1`, download: "", onClick: close }, icon("download", 18), "Download file") : null,
-      extra ? extra(item) : null);
+      extra ? extra(item) : null,
+      v.inLibrary !== false && app.account.role === "admin" ? item("Delete from server", "trash", () => deleteVideo(v)) : null);
   });
+}
+
+/** Admins: delete a video and its files from the server. */
+async function deleteVideo(v) {
+  if (!(await dialog("Delete from the server?", `“${v.title}” and its files are deleted for everyone. It stays in people’s lists and can be downloaded again.`,
+    [{ label: "Cancel", value: false }, { label: "Delete", value: true, primary: true, danger: true }]))) return;
+  try {
+    await api("DELETE", `/api/videos/${v.id}`);
+  } catch (err) {
+    if (err.status !== 409) throw err;
+    // Liked or saved by someone: say so, and only go on if the admin is sure.
+    if (!(await dialog("This video is saved", `${err.message} Liked and saved videos are never deleted automatically. Delete it anyway?`,
+      [{ label: "Keep it", value: false }, { label: "Delete anyway", value: true, primary: true, danger: true }]))) return;
+    await api("DELETE", `/api/videos/${v.id}?saved=delete`);
+  }
+  toast("Deleted from the server");
+  app.go(location.pathname === `/watch/${v.id}` ? "/" : location.pathname + location.search, { replace: true });
 }
 
 /** Choose which lists a video is in. */
@@ -50,6 +72,7 @@ export async function saveDialog(v) {
     return h("label", { class: "check-row" }, box, h("span", null, name));
   };
   const box = h("div", { class: "check-list" },
+    row("saved", "Saved", saved.saved),
     row("later", "Watch later", saved.later),
     lists.map((l) => row(l.id, l.name, saved.playlists.includes(l.id))));
   const name = h("input", { class: "input", placeholder: "New playlist name", "aria-label": "New playlist name" });

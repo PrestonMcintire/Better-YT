@@ -113,11 +113,23 @@ test("a Better-YT 1.x library moves over with progress, likes, playlists, subscr
   };
   video("uuid-1", "OldVideo001", "First", { reaction: "like", comments: [{ id: "x", text: "old comment", likeCount: 2, parent: null }] });
   video("uuid-2", "OldVideo002", "Second");
+  // The same YouTube video a second time, under another 1.x ID, sharing the file.
+  write(path.join(old, "meta", "Old_Chan", "OldVideo002 [dup]", "info.json"), JSON.stringify({
+    id: "uuid-2b", youtubeId: "OldVideo002", title: "Second", uploader: "Old Chan", channelUrl: chan, mediaPath: "Old_Chan/OldVideo002/video.mp4" }));
   write(path.join(old, "meta", "Old_Chan", "missing", "info.json"), JSON.stringify({ id: "uuid-3", youtubeId: "OldVideo003", mediaPath: "Old_Chan/missing/video.mp4" }));
-  write(path.join(old, "system", "progress.json"), JSON.stringify({ "uuid-2": { position: 30, duration: 60 } }));
+  write(path.join(old, "system", "progress.json"), JSON.stringify({ "uuid-2b": { position: 30, duration: 60, updated: 2, completed: false } }));
+  write(path.join(old, "system", "clips.json"), JSON.stringify({ version: 1, clips: {
+    a: { id: "a", videoId: "uuid-2", start: 0, end: 10, title: "Rapid A" },
+    b: { id: "b", videoId: "uuid-2b", start: 0, end: 10, title: "Rapid B" },
+    c: { id: "c", videoId: "uuid-gone", start: 0, end: 5, title: "Not here" },
+  } }));
+  write(path.join(old, "system", "interests.json"), JSON.stringify({ version: 1, topics: [
+    { label: "self hosting", source: "user", state: "active" }, { label: "inferred", source: "auto", state: "active" }, { label: "muted", source: "user", state: "muted" },
+  ] }));
   write(path.join(old, "system", "watch-history.json"), JSON.stringify({ version: 1, entries: [{ videoId: "uuid-1", completedAt: 1700000000000 }] }));
   write(path.join(old, "system", "settings.json"), JSON.stringify({
-    playlists: [{ id: "liked", name: "Liked", videoIds: [] }, { id: "favorites", name: "Favorites", videoIds: [] }, { id: "p1", name: "Best of", videoIds: ["uuid-2", "uuid-1", "uuid-gone"] }],
+    playlists: [{ id: "liked", name: "Liked", videoIds: ["uuid-2b"] }, { id: "favorites", name: "Favorites", videoIds: [] }, { id: "p1", name: "Best of", videoIds: ["uuid-2", "uuid-1", "uuid-gone", "uuid-2b"] }],
+    pinnedVideoIds: ["uuid-2b"],
     channelSubscriptions: [{ channelId: "UColdChannelTest00000001", name: "Old Chan" }, { channelUrl: "https://www.youtube.com/channel/UCotherChannel0000000001", name: "Other" }],
   }));
   write(path.join(old, "system", "accounts.json"), JSON.stringify({ users: [
@@ -126,20 +138,29 @@ test("a Better-YT 1.x library moves over with progress, likes, playlists, subscr
   ] }));
 
   assert.equal((await s.call("POST", "/api/import/scan", { source: "old", path: path.join(old, "media") })).status, 400, "the wrong folder is refused");
+  // One field for both: the import folder, a 1.x folder, or a clear refusal.
+  assert.equal((await s.call("POST", "/api/import/scan", { path: s.config.mediaDir + "/import" })).body.kind, "folder");
+  const wrong = await s.call("POST", "/api/import/scan", { path: path.join(old, "media") });
+  assert.equal(wrong.status, 400);
+  assert.match(wrong.body.error, /isn’t the import folder/);
+  assert.equal((await s.call("POST", "/api/import/scan", { path: old })).body.kind, "old");
   const scan = (await s.call("POST", "/api/import/scan", { source: "old", path: old })).body;
-  assert.deepEqual([scan.found, scan.missing, scan.playlists, scan.subscriptions, scan.accounts], [2, 1, 1, 2, 2]);
+  assert.deepEqual([scan.found, scan.missing, scan.playlists, scan.subscriptions, scan.accounts, scan.clips], [2, 1, 1, 2, 2, 3], "the duplicate counts once");
   let st = await settle(s, (x) => x.counts.ready === 2);
   await s.call("POST", "/api/import/run", { mode: "copy" });
   st = await settle(s, (x) => x.job.finishedAt);
   assert.equal(st.job.done, 2, JSON.stringify(st.rows));
-  assert.match(st.job.note, /1 playlist, 2 subscriptions and 1 account/);
+  assert.match(st.job.note, /1 playlist, 2 subscriptions, 1 account, 2 clips \(being cut now\), 1 kept video and 1 topic\./);
 
   assert.ok(fs.existsSync(path.join(old, "media", "Old_Chan", "OldVideo001", "video.mp4")), "copy leaves the old library alone");
   const lib = (await s.call("GET", "/api/library")).body.videos;
   const byId = Object.fromEntries(lib.map((v) => [v.id, v]));
   assert.equal(byId.OldVideo001.progress.completed, true);
   assert.equal(byId.OldVideo002.progress.position, 30);
-  assert.deepEqual((await s.call("GET", "/api/lists/liked")).body.items.map((i) => i.id), ["OldVideo001"]);
+  assert.deepEqual((await s.call("GET", "/api/lists/liked")).body.items.map((i) => i.id).sort(), ["OldVideo001", "OldVideo002"], "likes from either copy count");
+  assert.deepEqual((await s.call("GET", "/api/clips")).body.clips.map((c) => c.title).sort(), ["Rapid A", "Rapid B"]);
+  assert.equal(s.database.prepare("SELECT pinned FROM videos WHERE id = 'OldVideo002'").get().pinned, 1);
+  assert.deepEqual((await s.call("GET", "/api/topics")).body.topics.filter((t) => t.kind === "general" && t.origin === "manual").map((t) => t.name), ["self hosting"]);
   const best = (await s.call("GET", "/api/lists")).body.lists.find((l) => l.name === "Best of");
   assert.deepEqual((await s.call("GET", `/api/lists/${best.id}`)).body.items.map((i) => i.id), ["OldVideo002", "OldVideo001"]);
   assert.equal((await s.call("GET", "/api/videos/OldVideo001/comments")).body.threads[0].text, "old comment");

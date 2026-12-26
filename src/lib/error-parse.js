@@ -35,7 +35,7 @@ const ERROR_PATTERNS = [
     category: "bot-check",
     test: /sign in to confirm you.?re not a bot|confirm you.?re not a bot/i,
     message:
-      "YouTube is asking for sign-in verification. Retrying automatically — if it keeps happening, add a cookies.txt in Settings.",
+      "YouTube is asking for sign-in verification. Try again later, or add a cookies.txt in Settings.",
     retryable: true,
   },
   {

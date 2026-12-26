@@ -14,7 +14,7 @@
 >
 > I made Better-YT for my own use and published it so others can use it too,
 > but I'm not accepting contributions. If you run into a problem, you're
-> welcome to contact me directly through [my GitHub profile](https://github.com/PrestonMcintire).
+> welcome to contact me directly: [Contact](https://form.jotform.com/263596881158069).
 
 ![Home in Better-YT](docs/screenshots/home.jpg)
 

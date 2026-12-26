@@ -20,9 +20,9 @@ jobs:
         with:
           issue-comment: >
             Thanks for your interest, but I'm not accepting issues on this
-            repository. If you run into a problem, you can contact me through
-            my GitHub profile: https://github.com/PrestonMcintire
+            repository. If you run into a problem, you can contact me here:
+            https://form.jotform.com/263596881158069
           pr-comment: >
             Thanks, but I'm not accepting contributions to this repository.
-            If you run into a problem, you can contact me through my GitHub
-            profile: https://github.com/PrestonMcintire
+            If you run into a problem, you can contact me here:
+            https://form.jotform.com/263596881158069

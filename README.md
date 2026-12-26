@@ -11,6 +11,10 @@
 > I'm not a professional programmer, and this project was
 > largely vibe-coded using Claude. Use at your own discretion!
 > Bugs and unexpected behavior may occur.
+>
+> I made Better-YT for my own use and published it so others can use it too,
+> but I'm not accepting contributions. If you run into a problem, you're
+> welcome to contact me directly through [my GitHub profile](https://github.com/PrestonMcintire).
 
 ![Home in Better-YT](docs/screenshots/home.jpg)
 

@@ -29,6 +29,7 @@ function loadDemo() {
     BYT_BASE: "",
     fetch: realFetch,
     addEventListener() {},
+    document: { addEventListener() {} },
     localStorage: store(),
     sessionStorage: store(),
     location: { origin: "http://demo.test", pathname: "/", href: "http://demo.test/" },

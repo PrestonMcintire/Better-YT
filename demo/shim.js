@@ -354,6 +354,22 @@
     return new Response(body, { status, headers: { "content-type": "application/json" } });
   };
 
+  // ---- a label on every video that plays: they're stills, not footage ----
+  document.addEventListener("play", (e) => {
+    const video = e.target;
+    if (!(video instanceof HTMLVideoElement) || video.classList.contains("hero-video")) return;
+    const box = video.closest(".pl") || video.parentElement;
+    if (!box || box.querySelector(".byt-demo-video")) return;
+    const label = document.createElement("div");
+    label.className = "byt-demo-video";
+    label.setAttribute("role", "note");
+    const span = (className, textContent) => Object.assign(document.createElement("span"), { className, textContent });
+    label.append(Object.assign(document.createElement("b"), { textContent: "Demo video" }),
+      span("byt-long", " · just a still picture, so nothing moves or plays sound. This is how the demo works, not a bug. Better-YT plays your real downloaded videos."),
+      span("byt-short", " · a still picture on purpose, not a bug."));
+    box.append(label);
+  }, true);
+
   // ---- the demo badge ----
   addEventListener("DOMContentLoaded", () => {
     const css = document.createElement("style");
@@ -362,6 +378,10 @@
 .byt-demo b{color:#d97a4e}
 .byt-demo button[aria-label]{text-decoration:none;font-size:16px;color:#a99d8c}
 .byt-demo{white-space:nowrap}
+.byt-demo-video{position:absolute;top:12px;left:12px;right:12px;max-width:560px;z-index:5;padding:8px 12px;border-radius:10px;background:#16130ee6;color:#e9e2d6;border:1px solid #4a4033;font:13px/1.4 system-ui,sans-serif;pointer-events:none}
+.byt-demo-video b{color:#d97a4e}
+.byt-demo-video .byt-short{display:none}
+@media (max-width:640px){.byt-demo-video{font-size:12px;top:8px;left:8px;right:auto;padding:5px 10px}.byt-demo-video .byt-long{display:none}.byt-demo-video .byt-short{display:inline}}
 @media (max-width:640px){.byt-demo .byt-note{display:none}}`;
     const bar = document.createElement("div");
     bar.className = "byt-demo";

@@ -1,0 +1,44 @@
+name: Demo
+
+# Checks the static demo still matches the app (test/demo.test.js), then builds it
+# (demo/build.mjs) and publishes it on GitHub Pages. A failed check stops the deploy,
+# so the live demo stays on the last version that worked.
+on:
+  push:
+    branches: [main]
+    paths: ["public/**", "src/**", "demo/**", "test/demo*", "test/helpers.js", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check the demo matches the app
+        run: node --test test/demo.test.js
+      - run: node demo/build.mjs --base "/${{ github.event.repository.name }}"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

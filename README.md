@@ -7,6 +7,8 @@
 
 <p align="center">A self-hosted YouTube library: download, organise and watch videos on your own server.</p>
 
+<p align="center"><a href="https://prestonmcintire.github.io/Better-YT/"><b>Try the demo</b></a>: it runs in your browser, with no server.</p>
+
 > [!NOTE]
 > I'm not a professional programmer, and this project was
 > largely vibe-coded using Claude. Use at your own discretion!
